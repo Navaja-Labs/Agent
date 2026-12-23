@@ -21,7 +21,7 @@ pub const Dense = struct {
         self.weight.deinit();
     }
 
-    fn apply(self: Dense, input: Matrix, tile: usize) !Matrix {
+    pub fn apply(self: Dense, input: Matrix, tile: usize) !Matrix {
         return tensor.matmulTransposedRight(input.allocator, input, self.weight, tile);
     }
 };
@@ -480,7 +480,7 @@ fn randomize(matrix: *Matrix, seed: u64, scale: f32) void {
     }
 }
 
-fn causalAttention(
+pub fn causalAttention(
     allocator: std.mem.Allocator,
     q: Matrix,
     k: Matrix,
