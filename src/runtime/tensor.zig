@@ -109,12 +109,23 @@ pub fn rmsNormRows(input: Matrix, scale: []const f32, epsilon: f32, output: *Mat
     if (input.cols != scale.len or output.rows != input.rows or output.cols != input.cols)
         return error.ShapeMismatch;
     if (!(epsilon > 0)) return error.InvalidEpsilon;
+    // Accumulate the RMS in f64. The training backward pass uses f64
+    // reductions as well; matching the forward reduction avoids avoidable
+    // numerical disagreement in finite-difference gradient checks.
+    const count: f64 = @floatFromInt(input.cols);
     for (0..input.rows) |row| {
         const offset = row * input.cols;
-        var sum: f32 = 0;
-        for (input.data[offset .. offset + input.cols]) |value| sum += value * value;
-        const inverse = 1.0 / @sqrt(sum / @as(f32, @floatFromInt(input.cols)) + epsilon);
-        for (0..input.cols) |col| output.data[offset + col] = input.data[offset + col] * inverse * scale[col];
+        var square_sum: f64 = 0;
+        for (input.data[offset .. offset + input.cols]) |value| {
+            if (!std.math.isFinite(value)) return error.NonFiniteTensorValue;
+            square_sum += @as(f64, value) * value;
+        }
+        const inverse = 1.0 / @sqrt(square_sum / count + @as(f64, epsilon));
+        for (0..input.cols) |col| {
+            output.data[offset + col] = @floatCast(
+                @as(f64, input.data[offset + col]) * inverse * scale[col],
+            );
+        }
     }
 }
 
