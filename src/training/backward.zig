@@ -1455,3 +1455,110 @@ test "finite-difference check validates RoPE input gradients" {
         try std.testing.expectApproxEqAbs(analytical[index], numerical, 0.001);
     }
 }
+
+
+fn swigluMlpLossForTest(
+    input: []const f32,
+    gate_weights: []const f32,
+    up_weights: []const f32,
+    down_weights: []const f32,
+    upstream: []const f32,
+) f32 {
+    var activation: [2]f32 = undefined;
+    for (0..2) |i| {
+        var gate: f32 = 0;
+        var up: f32 = 0;
+        for (0..2) |j| {
+            gate += gate_weights[i * 2 + j] * input[j];
+            up += up_weights[i * 2 + j] * input[j];
+        }
+        const sigmoid = 1.0 / (1.0 + @exp(-gate));
+        activation[i] = gate * sigmoid * up;
+    }
+    var loss: f32 = 0;
+    for (0..2) |out| {
+        var value: f32 = 0;
+        for (0..2) |i| value += down_weights[out * 2 + i] * activation[i];
+        loss += value * upstream[out];
+    }
+    return loss;
+}
+
+test "finite-difference check validates complete SwiGLU MLP input and projection gradients" {
+    const input = [_]f32{ 0.35, -0.6 };
+    const gate_weights = [_]f32{ 0.4, -0.2, 0.1, 0.3 };
+    const up_weights = [_]f32{ -0.3, 0.5, 0.6, 0.2 };
+    const down_weights = [_]f32{ 0.7, -0.4, 0.2, 0.8 };
+    const upstream = [_]f32{ 0.6, -0.25 };
+    var gate_pre = [_]f32{ 0, 0 };
+    var up_pre = [_]f32{ 0, 0 };
+    for (0..2) |i| {
+        for (0..2) |j| {
+            gate_pre[i] += gate_weights[i * 2 + j] * input[j];
+            up_pre[i] += up_weights[i * 2 + j] * input[j];
+        }
+    }
+
+    var grad_input = [_]f32{ 0, 0 };
+    var grad_gate = [_]f32{ 0, 0, 0, 0 };
+    var grad_up = [_]f32{ 0, 0, 0, 0 };
+    var grad_down = [_]f32{ 0, 0, 0, 0 };
+    try swigluMlpBackward(
+        std.testing.allocator, &input, &gate_pre, &up_pre,
+        &down_weights, &gate_weights, &up_weights, &upstream,
+        1, 2, 2, &grad_input, &grad_gate, &grad_up, &grad_down,
+    );
+
+    const step: f32 = 0.001;
+    for (input, 0..) |_, index| {
+        var plus = input;
+        var minus = input;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (swigluMlpLossForTest(
+            &plus, &gate_weights, &up_weights, &down_weights, &upstream,
+        ) - swigluMlpLossForTest(
+            &minus, &gate_weights, &up_weights, &down_weights, &upstream,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_input[index], numerical, 0.001);
+    }
+
+    for (gate_weights, 0..) |_, index| {
+        var plus = gate_weights;
+        var minus = gate_weights;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (swigluMlpLossForTest(
+            &input, &plus, &up_weights, &down_weights, &upstream,
+        ) - swigluMlpLossForTest(
+            &input, &minus, &up_weights, &down_weights, &upstream,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_gate[index], numerical, 0.001);
+    }
+
+    for (up_weights, 0..) |_, index| {
+        var plus = up_weights;
+        var minus = up_weights;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (swigluMlpLossForTest(
+            &input, &gate_weights, &plus, &down_weights, &upstream,
+        ) - swigluMlpLossForTest(
+            &input, &gate_weights, &minus, &down_weights, &upstream,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_up[index], numerical, 0.001);
+    }
+
+    for (down_weights, 0..) |_, index| {
+        var plus = down_weights;
+        var minus = down_weights;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (swigluMlpLossForTest(
+            &input, &gate_weights, &up_weights, &plus, &upstream,
+        ) - swigluMlpLossForTest(
+            &input, &gate_weights, &up_weights, &minus, &upstream,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_down[index], numerical, 0.001);
+    }
+}
