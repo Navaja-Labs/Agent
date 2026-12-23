@@ -492,15 +492,18 @@ fn checkIsolatedDecoderBranchInputGradient(
 
     const step: f32 = 0.001;
     const tolerance: f32 = 0.003;
+    // Input-gradient checks use a wider central-difference interval because
+    // the forward kernels accumulate in f32; this reduces subtraction noise.
+    const input_step: f32 = 0.01;
     const embedding_row = model.embeddings.data[4..8];
     for (embedding_row, 0..) |*parameter, column| {
         const original = parameter.*;
-        parameter.* = original + step;
+        parameter.* = original + input_step;
         const plus = try decoderBlockLossForTest(model, tokens, upstream);
-        parameter.* = original - step;
+        parameter.* = original - input_step;
         const minus = try decoderBlockLossForTest(model, tokens, upstream);
         parameter.* = original;
-        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, step));
+        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, input_step));
         try std.testing.expectApproxEqAbs(@as(f64, grad_input[column]), numerical, @as(f64, tolerance));
     }
 }
@@ -640,15 +643,18 @@ test "finite-difference check validates full decoder block gradients end to end"
 
     // The first token embedding is the block input. Its gradient must match
     // the input derivative returned by decoderLayerBackward.
+    // Use a wider interval for input gradients to suppress f32 forward-pass
+    // quantization in the subtraction of nearby objective values.
+    const input_step: f32 = 0.01;
     const embedding_row = model.embeddings.data[4..8];
     for (embedding_row, 0..) |*parameter, column| {
         const original = parameter.*;
-        parameter.* = original + step;
+        parameter.* = original + input_step;
         const plus = try decoderBlockLossForTest(&model, &tokens, &upstream);
-        parameter.* = original - step;
+        parameter.* = original - input_step;
         const minus = try decoderBlockLossForTest(&model, &tokens, &upstream);
         parameter.* = original;
-        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, step));
+        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, input_step));
         try std.testing.expectApproxEqAbs(
             @as(f64, grad_input[column]),
             numerical,
