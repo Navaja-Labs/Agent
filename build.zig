@@ -139,6 +139,12 @@ pub fn build(b: *std.Build) void {
     causal_lm_module.addImport("transformer", transformer_module);
     causal_lm_module.addImport("objective", objective_module);
     causal_lm_module.addImport("adamw", adamw_module);
+    const backward_module = b.createModule(.{
+        .root_source_file = b.path("src/training/backward.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    causal_lm_module.addImport("backward", backward_module);
     const causal_lm_tests = b.addTest(.{ .root_module = causal_lm_module });
 
     const run_security = b.addRunArtifact(security_tests);
