@@ -375,6 +375,27 @@ test "tiny causal Transformer produces finite vocabulary logits" {
     for (logits) |value| try std.testing.expect(std.math.isFinite(value));
 }
 
+test "forward training tape records every block input and final hidden states" {
+    const config = ModelConfig{
+        .vocab_size = 16,
+        .hidden_size = 8,
+        .intermediate_size = 16,
+        .layer_count = 2,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 8,
+    };
+    var model = try Model.init(std.testing.allocator, config, 91, 4);
+    defer model.deinit();
+    var tape = try model.forwardTape(&[_]u32{ 1, 2, 3 });
+    defer tape.deinit();
+    try std.testing.expectEqual(@as(usize, 2), tape.layer_inputs.len);
+    try std.testing.expectEqual(@as(usize, 2), tape.initialized_inputs);
+    try std.testing.expectEqual(@as(usize, 3), tape.final_hidden.rows);
+    try std.testing.expectEqual(@as(usize, 8), tape.final_hidden.cols);
+    for (tape.final_hidden.data) |value| try std.testing.expect(std.math.isFinite(value));
+}
+
 test "causal attention rejects incompatible head layouts" {
     var q = try Matrix.init(std.testing.allocator, 2, 8);
     defer q.deinit();
