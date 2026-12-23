@@ -116,11 +116,19 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    const adamw_module = b.createModule(.{
+        .root_source_file = b.path("src/training/adamw.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const optimizer_tests = b.addTest(.{ .root_module = adamw_module });
+
     const objective_module = b.createModule(.{
         .root_source_file = b.path("src/training/objective.zig"),
         .target = target,
         .optimize = optimize,
     });
+    objective_module.addImport("adamw", adamw_module);
     const objective_tests = b.addTest(.{ .root_module = objective_module });
 
     const causal_lm_module = b.createModule(.{
@@ -128,23 +136,10 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    const adamw_module = b.createModule(.{
-        .root_source_file = b.path("src/training/adamw.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
     causal_lm_module.addImport("transformer", transformer_module);
     causal_lm_module.addImport("objective", objective_module);
     causal_lm_module.addImport("adamw", adamw_module);
     const causal_lm_tests = b.addTest(.{ .root_module = causal_lm_module });
-
-    const optimizer_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/training/adamw.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
 
     const run_security = b.addRunArtifact(security_tests);
     const run_manifest = b.addRunArtifact(manifest_tests);
