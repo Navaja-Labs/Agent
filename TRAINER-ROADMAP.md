@@ -2,89 +2,77 @@
 
 ## Misión
 
-Crear una herramienta de Navaja Labs que entrene redes neuronales desde
-inicialización aleatoria. Esta herramienta no será un simple lanzador de
-frameworks externos.
+Entrenar modelos originales de Navaja Labs desde inicialización aleatoria. El entrenador no es un wrapper de frameworks externos ni descargará pesos de terceros.
 
-## Fase 0 — Base del proyecto
+## Fase 0 — Base y operación offline
 
-- [x] Crear la rama NVB-Trainer.
-- [x] Definir alcance y principios.
-- [ ] Establecer compilación reproducible en Zig.
-- [ ] Añadir pruebas automatizadas en CI.
+- [x] Crear estructura del proyecto y documentación.
+- [x] Evitar dependencias externas declaradas.
+- [ ] Verificar compilación reproducible con Zig 0.13.0.
+- [ ] Añadir CI reproducible cuando exista un entorno adecuado.
 
 ## Fase 1 — Núcleo numérico
 
 - [x] Tensor f32 con forma, almacenamiento contiguo y validación de tamaños.
-- [x] Suma, multiplicación elemento a elemento, multiplicación matricial
-      y reducción total.
-- [x] Gestión explícita de memoria y errores en el núcleo tensorial.
+- [x] Suma, multiplicación elemento a elemento, multiplicación matricial y reducción.
+- [x] Gestión explícita de memoria en el núcleo tensorial.
 - [x] Pruebas unitarias escritas para operaciones y errores.
-- [ ] Añadir strides y vistas sin copia.
-- [ ] Ejecutar y verificar las pruebas en Zig 0.13.0.
-- [ ] Diferenciación automática: grafo de operaciones y backward pass.
-- [ ] Comprobación de gradientes mediante diferencias finitas.
+- [ ] Strides y vistas sin copia.
+- [ ] Ejecutar y verificar todas las pruebas en Zig 0.13.0.
+- [ ] Reverse-mode autodiff y acumulación de gradientes.
+- [ ] Gradient checking mediante diferencias finitas.
 
-**Criterio de salida:** una función matemática pequeña puede ejecutarse,
-calcular gradientes y superar pruebas numéricas reproducibles.
+## Fase 2 — Pipeline de aprendizaje comprobable
 
-## Fase 2 — Entrenamiento mínimo real
+- [x] Inicialización determinista desde semilla para el primer modelo de prueba.
+- [x] Pérdida MSE y gradientes analíticos para regresión lineal.
+- [x] SGD full-batch.
+- [x] Prueba sintética que exige reducción significativa de la pérdida.
+- [ ] Parámetros entrenables tensoriales.
+- [ ] SGD general y Adam.
+- [ ] Minibatches, métricas y registro de experimentos.
+- [ ] Entrenamiento desde archivos de dataset locales.
 
-- [ ] Parámetros entrenables e inicialización aleatoria reproducible.
-- [ ] Función de pérdida y gradientes.
-- [ ] SGD y Adam.
-- [ ] Bucle de entrenamiento con batches.
-- [ ] Registro de loss, learning rate, pasos y tiempo.
-- [ ] Prueba de sobreajuste de un dataset sintético pequeño.
-
-**Criterio de salida:** el programa modifica pesos desde valores iniciales
-aleatorios y reduce la pérdida de un problema sintético conocido.
+**Criterio de salida:** pesos inicializados aleatoriamente cambian mediante gradientes y reducen la pérdida en un problema reproducible.
 
 ## Fase 3 — Datos y tokenizer
 
-- [ ] Formato de dataset documentado y validado.
-- [ ] Carga por streaming para no exigir que todo el corpus quepa en RAM.
+- [ ] Formato de dataset local documentado y validado.
+- [ ] Lectura incremental/streaming.
 - [ ] Tokenizer propio y vocabulario versionado.
 - [ ] División reproducible de entrenamiento y validación.
-- [ ] Registro de procedencia y licencias de los datos.
+- [ ] Registro de procedencia, licencias y transformaciones de datos.
 
-## Fase 4 — Modelos secuenciales
+## Fase 4 — Modelo de lenguaje
 
-- [ ] Embeddings.
-- [ ] Capas lineales y normalización.
-- [ ] Atención causal.
+- [ ] Embeddings y capas lineales.
+- [ ] Normalización.
+- [ ] Atención causal y máscara.
 - [ ] Bloques Transformer.
-- [ ] Máscara causal y pruebas de formas.
 - [ ] Entrenamiento de un modelo de lenguaje diminuto desde cero.
+- [ ] Evaluación de predicción del siguiente token.
 
 ## Fase 5 — Checkpoints y operación
 
 - [ ] Guardar y reanudar pesos, optimizador, paso y RNG.
-- [ ] Escrituras seguras mediante archivo temporal y reemplazo.
-- [ ] Validación de versión, dimensiones y checksum.
-- [ ] Límites configurables de RAM y tamaño de batch.
+- [ ] Escrituras seguras y validación de integridad.
+- [ ] Límites configurables de memoria y batch.
 - [ ] Métricas de CPU, RAM y rendimiento.
 
 ## Fase 6 — Exportación
 
 - [ ] Formato maestro de checkpoint documentado.
-- [ ] Conversor a GGUF después de fijar una arquitectura compatible.
+- [ ] Conversor GGUF para una arquitectura NVB ya validada.
 - [ ] Verificación de tensores y metadatos exportados.
-- [ ] Prueba de equivalencia numérica entre checkpoint y exportación.
+- [ ] Prueba de equivalencia numérica entre checkpoint y GGUF.
 
 ## Investigación separada — PlayStation 4
 
-La PS4 Slim dispone de una GPU AMD basada en GCN, pero eso no implica que
-pueda usarse directamente desde el entorno disponible para entrenamiento
-general. Primero se estudiarán el acceso permitido al hardware, los drivers,
-las herramientas compatibles y la memoria disponible.
-
-No se anunciará soporte de GPU para PS4 hasta completar una prueba que ejecute
-una operación de cómputo verificable y mida su resultado.
+No se anunciará soporte de GPU para PS4 hasta demostrar una operación de cómputo real con herramientas y drivers compatibles.
 
 ## Fuera del alcance inicial
 
-- Entrenar NVB Nano 1B completo en una laptop o PS4.
-- Prometer una calidad comparable a modelos comerciales.
+- Afirmar que la regresión lineal de demostración es un LLM.
+- Prometer entrenar NVB Nano 1B en una laptop o PS4.
 - Importar pesos de terceros y presentarlos como entrenamiento desde cero.
-- Exportar GGUF antes de definir y validar la arquitectura.
+- Requerir Internet para compilar o ejecutar las funciones principales.
