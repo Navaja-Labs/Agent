@@ -385,3 +385,147 @@ test "full causal trainer reduces loss on a tiny repeated sequence" {
     try std.testing.expect(final_loss < initial_loss);
     try std.testing.expectEqual(@as(u64, 24), optimizer.step_count);
 }
+
+
+/// Scalar objective for checking a decoder block against the actual Transformer
+/// forward implementation. The final RMSNorm is intentionally excluded: this
+/// test isolates decoderLayerBackward's output boundary.
+fn decoderBlockLossForTest(
+    allocator: std.mem.Allocator,
+    model: *const transformer_mod.Model,
+    tokens: []const u32,
+    upstream: []const f32,
+) !f32 {
+    var tape = try model.forwardTape(tokens);
+    defer tape.deinit();
+    var loss: f32 = 0;
+    for (tape.final_norm_input.data, upstream) |value, gradient|
+        loss += value * gradient;
+    return loss;
+}
+
+test "finite-difference check validates full decoder block gradients end to end" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8,
+        .hidden_size = 4,
+        .intermediate_size = 4,
+        .layer_count = 1,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{
+        0.3, -0.2, 0.5, 0.1,
+        -0.4, 0.6, 0.2, -0.3,
+    };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    var grad_input = [_]f32{0} ** 8;
+    var grad_attention_norm = [_]f32{0} ** 4;
+    var grad_attention_output = [_]f32{0} ** 16;
+    var grad_query = [_]f32{0} ** 16;
+    var grad_key = [_]f32{0} ** 8;
+    var grad_value = [_]f32{0} ** 8;
+    var grad_ffn_norm = [_]f32{0} ** 4;
+    var grad_gate = [_]f32{0} ** 16;
+    var grad_up = [_]f32{0} ** 16;
+    var grad_down = [_]f32{0} ** 16;
+
+    const layer = model.layers[0];
+    try backward.decoderLayerBackward(std.testing.allocator, .{
+        .rows = 2,
+        .hidden_size = 4,
+        .intermediate_size = 4,
+        .query_heads = 2,
+        .kv_heads = 1,
+        .head_dim = 2,
+        .rope_theta = config.rope_theta,
+        .epsilon = config.rms_norm_epsilon,
+        .layer_input = tape.layer_inputs[0].data,
+        .attention_norm_input = activations.attention_norm_input.data,
+        .attention_norm_scale = layer.attention_norm,
+        .q_rope = activations.q_rope.data,
+        .k_rope = activations.k_rope.data,
+        .v = activations.v.data,
+        .attended = activations.attended.data,
+        .attention_output_weights = layer.attention_output.weight.data,
+        .query_weights = layer.query.weight.data,
+        .key_weights = layer.key.weight.data,
+        .value_weights = layer.value.weight.data,
+        .ffn_residual_input = activations.ffn_residual_input.data,
+        .ffn_norm_input = activations.ffn_norm_input.data,
+        .ffn_norm_scale = layer.ffn_norm,
+        .gate_pre = activations.gate_pre.data,
+        .up_pre = activations.up_pre.data,
+        .down_weights = layer.down.weight.data,
+        .gate_weights = layer.gate.weight.data,
+        .up_weights = layer.up.weight.data,
+        .grad_output = &upstream,
+    }, .{
+        .grad_input = &grad_input,
+        .grad_attention_norm_scale = &grad_attention_norm,
+        .grad_attention_output_weights = &grad_attention_output,
+        .grad_query_weights = &grad_query,
+        .grad_key_weights = &grad_key,
+        .grad_value_weights = &grad_value,
+        .grad_ffn_norm_scale = &grad_ffn_norm,
+        .grad_gate_weights = &grad_gate,
+        .grad_up_weights = &grad_up,
+        .grad_down_weights = &grad_down,
+    });
+
+    // Check representative parameters from every trainable component. Two
+    // sequence positions ensure causal attention's Q/K derivatives are active.
+    const step: f32 = 0.001;
+    const tolerance: f32 = 0.003;
+    const checks = [_]struct {
+        parameter: []f32,
+        analytical: []const f32,
+        index: usize,
+    }{
+        .{ .parameter = layer.attention_norm, .analytical = &grad_attention_norm, .index = 1 },
+        .{ .parameter = layer.query.weight.data, .analytical = &grad_query, .index = 2 },
+        .{ .parameter = layer.key.weight.data, .analytical = &grad_key, .index = 3 },
+        .{ .parameter = layer.value.weight.data, .analytical = &grad_value, .index = 4 },
+        .{ .parameter = layer.attention_output.weight.data, .analytical = &grad_attention_output, .index = 5 },
+        .{ .parameter = layer.ffn_norm, .analytical = &grad_ffn_norm, .index = 2 },
+        .{ .parameter = layer.gate.weight.data, .analytical = &grad_gate, .index = 6 },
+        .{ .parameter = layer.up.weight.data, .analytical = &grad_up, .index = 7 },
+        .{ .parameter = layer.down.weight.data, .analytical = &grad_down, .index = 8 },
+    };
+    for (checks) |check| {
+        const original = check.parameter[check.index];
+        check.parameter[check.index] = original + step;
+        const plus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        check.parameter[check.index] = original - step;
+        const minus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        check.parameter[check.index] = original;
+        const numerical = (plus - minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(check.analytical[check.index], numerical, tolerance);
+    }
+
+    // The first token embedding is the block input. Its gradient must match
+    // the input derivative returned by decoderLayerBackward.
+    const embedding_row = model.embeddings.data[4..8];
+    for (embedding_row, 0..) |*parameter, column| {
+        const original = parameter.*;
+        parameter.* = original + step;
+        const plus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        parameter.* = original - step;
+        const minus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        parameter.* = original;
+        const numerical = (plus - minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(
+            grad_input[column],
+            numerical,
+            tolerance,
+        );
+    }
+}
