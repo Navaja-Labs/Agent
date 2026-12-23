@@ -1,35 +1,42 @@
 # NVB Nano Q4 1B
 
-Primer modelo local de uso general de Navaja Labs. El proyecto está escrito en Zig.
+Primer modelo de lenguaje generalista de Navaja Labs. El proyecto está escrito en Zig y se desarrolla con un enfoque offline-first.
 
-## Formato oficial de modelos
+## Arquitectura
 
-Navaja Labs utilizará **GGUF** para distribuir modelos de lenguaje. Cada paquete de modelo contiene exactamente un archivo GGUF; el tokenizer y los metadatos que GGUF soporte viajan dentro del propio archivo.
+La arquitectura V1 está definida en [ARCHITECTURE.md](ARCHITECTURE.md) y en `src/model/config.zig`:
+- Decoder-only Transformer causal.
+- 19 capas, dimensión oculta 2048.
+- 16 cabezas Q y 16 cabezas KV; dimensión por cabeza 128.
+- MLP SwiGLU de dimensión intermedia 5504.
+- RMSNorm pre-norm, RoPE y embeddings compartidos.
+- Vocabulario objetivo de 32,000 y contexto inicial de 2,048.
+- Conteo calculado: **1,026,897,920 parámetros**.
 
-No crearemos por ahora un contenedor propietario `.ia`. NVB Launcher seguirá siendo software propio y verificará el manifiesto firmado del paquete antes de permitir que un runtime compatible lo abra.
+La arquitectura está especificada, pero todavía debe validarse ejecutando las pruebas con Zig 0.17.1. No existen pesos entrenados.
 
-## Estado del proyecto
+## Formato oficial
 
-La rama prioriza la cadena de confianza antes del motor de inferencia:
-- Huella decimal de 50 dígitos para identificar claves públicas.
-- Verificación de firmas Ed25519.
-- Manifiesto canónico V1 con rutas seguras y hashes SHA-256.
-- El parser de paquete exige exactamente un modelo con extensión `.gguf`.
-- Pruebas automatizadas mediante `zig build test`.
+El formato de distribución es **GGUF**, con exactamente un modelo por archivo. No se desarrollará un contenedor propietario `.ia`. NVB Launcher verifica el manifiesto externo firmado y el SHA-256 antes de cargar el GGUF.
 
-La configuración candidata del Transformer ya está descrita en `src/model/config.zig` y cuenta parámetros de forma comprobable: 19 capas, dimensión oculta 2048, 16 cabezas, MLP 5504, vocabulario 32000 y contexto 2048. La estimación es de 1,026,897,920 parámetros con embeddings compartidos. Esta configuración es una línea base de diseño, todavía revisable antes de entrenar.
+## Estado real
 
-El tokenizer, el motor de inferencia Zig y la lectura real de GGUF/Q4 todavía no están implementados. No existen pesos entrenados todavía.
+- Arquitectura V1: especificada; tests escritos, ejecución pendiente.
+- Tokenizer propio: pendiente.
+- Motor Transformer e inferencia Zig: pendiente.
+- Lector GGUF y cuantización Q4: pendiente.
+- Corpus y entrenamiento desde inicialización aleatoria: pendiente.
+- Pesos NVB Nano: todavía no existen.
 
-## Compilar y probar
+El objetivo es entrenar pesos originales de Navaja Labs. No se importarán pesos de Qwen, Llama ni otros modelos.
 
-Requiere Zig 0.13 o posterior:
+## Compilación y pruebas
+
+Requiere Zig 0.17.1 en el entorno de desarrollo actual:
 
 ```sh
 zig build
 zig build test
 ```
 
-Consulta [GGUF-PACKAGING.md](GGUF-PACKAGING.md) y [SECURITY.md](SECURITY.md).
-
-La meta aproximada de 1.25 GB de RAM es un objetivo de diseño que deberá medirse, no una garantía.
+La compatibilidad Windows/Linux y el presupuesto de memoria se considerarán confirmados únicamente después de pruebas reales.
