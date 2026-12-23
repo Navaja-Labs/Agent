@@ -43,6 +43,22 @@ fn openFile(path: []const u8, open_error: anyerror) !*CFile {
     return fopen(path_ptr, "rb") orelse open_error;
 }
 
+fn readSmallFile(path: []const u8, limit: usize, open_error: anyerror) ![]u8 {
+    const file = try openFile(path, open_error);
+    defer _ = fclose(file);
+    if (fseek(file, 0, 2) != 0) return error.FileSeekFailed;
+    const end = ftell(file);
+    if (end < 0) return error.FileSizeFailed;
+    const size: usize = @intCast(end);
+    if (size > limit) return error.FileTooLarge;
+    if (fseek(file, 0, 0) != 0) return error.FileSeekFailed;
+    const buffer = try allocator.alloc(u8, size);
+    errdefer allocator.free(buffer);
+    if (size != 0 and fread(buffer.ptr, 1, size, file) != size)
+        return error.FileReadFailed;
+    return buffer;
+}
+
 fn readGgufHeader(path: []const u8) !void {
     const file = try openFile(path, error.ModelFileOpenFailed);
     defer _ = fclose(file);
@@ -175,9 +191,9 @@ fn verifyModel(path: []const u8) !void {
     const signature_path = try std.fmt.allocPrint(allocator, "{s}.sig", .{manifest_path});
     defer allocator.free(signature_path);
 
-    const manifest_bytes = try readFile(manifest_path, max_manifest_size, error.ManifestNotFound);
+    const manifest_bytes = try readSmallFile(manifest_path, max_manifest_size, error.ManifestNotFound);
     defer allocator.free(manifest_bytes);
-    const signature = try readFile(signature_path, Ed25519.Signature.encoded_length, error.SignatureNotFound);
+    const signature = try readSmallFile(signature_path, Ed25519.Signature.encoded_length, error.SignatureNotFound);
     defer allocator.free(signature);
 
     const manifest = try parseManifest(manifest_bytes);
