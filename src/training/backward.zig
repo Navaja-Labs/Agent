@@ -874,3 +874,116 @@ test "attention residual and RMSNorm backward joins direct and normalized paths"
     try std.testing.expect(!std.mem.allEqual(f32, &dout, 0));
     try std.testing.expect(!std.mem.allEqual(f32, &dv, 0));
 }
+
+
+pub const DecoderLayerBackwardInput = struct {
+    rows: usize,
+    hidden_size: usize,
+    intermediate_size: usize,
+    query_heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    rope_theta: f32,
+    epsilon: f32,
+    layer_input: []const f32,
+    attention_norm_input: []const f32,
+    attention_norm_scale: []const f32,
+    q_rope: []const f32,
+    k_rope: []const f32,
+    v: []const f32,
+    attended: []const f32,
+    attention_output_weights: []const f32,
+    query_weights: []const f32,
+    key_weights: []const f32,
+    value_weights: []const f32,
+    ffn_residual_input: []const f32,
+    ffn_norm_input: []const f32,
+    ffn_norm_scale: []const f32,
+    gate_pre: []const f32,
+    up_pre: []const f32,
+    down_weights: []const f32,
+    gate_weights: []const f32,
+    up_weights: []const f32,
+    grad_output: []const f32,
+};
+
+pub const DecoderLayerGradients = struct {
+    grad_input: []f32,
+    grad_attention_norm_scale: []f32,
+    grad_attention_output_weights: []f32,
+    grad_query_weights: []f32,
+    grad_key_weights: []f32,
+    grad_value_weights: []f32,
+    grad_ffn_norm_scale: []f32,
+    grad_gate_weights: []f32,
+    grad_up_weights: []f32,
+    grad_down_weights: []f32,
+};
+
+/// Backpropagates one complete pre-norm decoder block in reverse order:
+/// FFN residual/RMSNorm/SwiGLU, then attention residual/RMSNorm/GQA.
+/// Every destination in gradients is an accumulator and must be zeroed by
+/// the caller before the first layer contribution is added.
+pub fn decoderLayerBackward(
+    allocator: std.mem.Allocator,
+    input: DecoderLayerBackwardInput,
+    gradients: DecoderLayerGradients,
+) !void {
+    const elements = try std.math.mul(usize, input.rows, input.hidden_size);
+    if (gradients.grad_input.len != elements) return error.ShapeMismatch;
+
+    const grad_after_attention = try allocator.alloc(f32, elements);
+    defer allocator.free(grad_after_attention);
+    @memset(grad_after_attention, 0);
+
+    try swigluMlpResidualNormBackward(
+        allocator,
+        input.ffn_residual_input,
+        input.ffn_norm_input,
+        input.ffn_norm_scale,
+        input.gate_pre,
+        input.up_pre,
+        input.down_weights,
+        input.gate_weights,
+        input.up_weights,
+        input.grad_output,
+        input.rows,
+        input.hidden_size,
+        input.intermediate_size,
+        input.epsilon,
+        grad_after_attention,
+        gradients.grad_ffn_norm_scale,
+        gradients.grad_gate_weights,
+        gradients.grad_up_weights,
+        gradients.grad_down_weights,
+    );
+
+    try groupedAttentionResidualNormBackward(
+        allocator,
+        input.layer_input,
+        input.attention_norm_input,
+        input.attention_norm_scale,
+        input.q_rope,
+        input.k_rope,
+        input.v,
+        input.attended,
+        input.attention_output_weights,
+        input.query_weights,
+        input.key_weights,
+        input.value_weights,
+        grad_after_attention,
+        input.rows,
+        input.hidden_size,
+        input.query_heads,
+        input.kv_heads,
+        input.head_dim,
+        input.rope_theta,
+        input.epsilon,
+        gradients.grad_input,
+        gradients.grad_attention_norm_scale,
+        gradients.grad_attention_output_weights,
+        gradients.grad_query_weights,
+        gradients.grad_key_weights,
+        gradients.grad_value_weights,
+    );
+}
