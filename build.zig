@@ -95,6 +95,14 @@ pub fn build(b: *std.Build) void {
     const transformer_tests = b.addTest(.{ .root_module = transformer_module });
     const inference_tests = b.addTest(.{ .root_module = inference_module });
 
+    const memory_plan_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/training/memory_plan.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+
     const backward_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/training/backward.zig"),
@@ -129,6 +137,7 @@ pub fn build(b: *std.Build) void {
     const run_inference = b.addRunArtifact(inference_tests);
     const run_optimizer = b.addRunArtifact(optimizer_tests);
     const run_objective = b.addRunArtifact(objective_tests);
+    const run_memory_plan = b.addRunArtifact(memory_plan_tests);
     const run_backward = b.addRunArtifact(backward_tests);
 
     const test_step = b.step("test", "Run NVB security, manifest, and runtime tests");
@@ -144,4 +153,5 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_optimizer.step);
     test_step.dependOn(&run_objective.step);
     test_step.dependOn(&run_backward.step);
+    test_step.dependOn(&run_memory_plan.step);
 }
