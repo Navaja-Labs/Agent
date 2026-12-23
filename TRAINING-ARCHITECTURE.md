@@ -1,86 +1,56 @@
-# NVB Trainer — Arquitectura técnica inicial
+# NVB Trainer — Arquitectura técnica
 
-## 1. Separación de responsabilidades
+## Objetivo
 
-NVB Trainer será el sistema de entrenamiento. El runtime Zig de NVB será el
-sistema de inferencia. Compartirán especificaciones de arquitectura y
-formatos documentados, pero no se confundirá un checkpoint de entrenamiento
-con un GGUF listo para inferencia.
+Construir un motor propio de entrenamiento en Zig. El Trainer produce checkpoints nativos; NVB Runtime se encargará de la inferencia y GGUF será el formato de distribución posterior.
 
-## 2. Capas previstas
+## Diseño por capas
 
 ```
 CLI / configuración de experimento
               |
-       Experiment Runner
+      Experiment Runner
               |
-    Dataset + Batch Pipeline
+     Dataset local / batches
               |
-       Model Definition
+       Modelo / parámetros
               |
-       Tensor Operations
+      Operaciones tensoriales
               |
-     Autodiff / Gradients
+       Autodiff / gradientes
               |
-       Optimizers (SGD/Adam)
+        Optimizadores
               |
-       Checkpoint Manager
-              |
-       Metrics / Resource Monitor
+     Checkpoints / métricas
 ```
 
-## 3. Principios del núcleo numérico
+## Estado implementado
 
-- Las dimensiones y el número de elementos deben validarse antes de reservar
-  memoria o ejecutar operaciones.
-- Los tamaños se calcularán con comprobación de overflow.
-- La propiedad y liberación de memoria deben ser explícitas.
-- Las operaciones deben devolver errores; no ocultar fallos con resultados
-  parciales.
-- Las pruebas deben incluir casos pequeños con resultados calculables a mano.
-- La precisión numérica inicial será f32; otras precisiones se añadirán solo
-  con pruebas y mediciones.
+La base actual contiene un tensor f32 y una prueba de aprendizaje de regresión lineal. El primer entrenador calcula MSE, deriva directamente respecto a peso y sesgo, y actualiza ambos mediante SGD full-batch. Su dataset se suministra como memoria local; todavía no existe lector CSV ni pipeline de lenguaje.
 
-## 4. Diferenciación automática
+## Política offline
 
-La primera implementación será reverse-mode autodiff para grafos pequeños.
-Cada operación que participe en el grafo definirá cómo propagar gradientes.
-Los gradientes se acumularán de forma determinista.
+- No declarar dependencias remotas innecesarias.
+- Preferir la biblioteca estándar de Zig.
+- Si una biblioteca externa se vuelve imprescindible, incluir una copia local y fijar su versión.
+- No descargar paquetes, datasets, tokenizers ni pesos durante build o ejecución.
+- Leer datasets y checkpoints desde almacenamiento local.
+- Zig y cualquier herramienta necesaria deben instalarse o transferirse previamente al equipo sin conexión.
 
-La corrección se comprobará comparando gradientes analíticos con diferencias
-finitas en funciones pequeñas. No se considerará terminado por el simple
-hecho de compilar.
+La disponibilidad de Internet nunca será requisito para las funciones principales. GitHub puede utilizarse desde una máquina conectada para distribuir versiones, pero el programa no dependerá de GitHub en tiempo de ejecución.
 
-## 5. Reproducibilidad
+## Núcleo numérico
 
-Cada experimento deberá registrar:
+- Validar dimensiones y overflow antes de reservar memoria.
+- Mantener propiedad y liberación de memoria explícitas.
+- Propagar errores en lugar de producir resultados parciales.
+- Probar operaciones con valores pequeños verificables.
+- Añadir reverse-mode autodiff y comparar gradientes con diferencias finitas.
 
-- semilla aleatoria;
-- arquitectura y sus dimensiones;
-- tokenizer y versión del vocabulario, cuando aplique;
-- identificador y procedencia del dataset;
-- hiperparámetros;
-- versión de NVB Trainer y versión de Zig;
-- estado del optimizador y número de pasos.
+## Datos y reproducibilidad
 
-Reanudar un checkpoint debe restaurar también el estado del optimizador y el
-generador aleatorio, no solamente los pesos.
+Cada experimento registrará semilla, arquitectura, configuración, dataset y su procedencia, hiperparámetros, versión del Trainer, pasos y estado del optimizador. Reanudar deberá restaurar pesos, optimizador y RNG.
 
-## 6. Datos y entrenamiento responsable
+## Checkpoints y exportación
 
-Solo se usarán conjuntos de datos cuya procedencia y condiciones de uso
-puedan documentarse. Se mantendrá un registro de fuentes, licencias, filtros
-y transformaciones.
-
-## 7. Recursos
-
-La carga de datos será incremental. El tamaño de batch y las dimensiones del
-modelo tendrán límites configurables. El monitor reportará consumo observado;
-no prometerá que un límite de RAM sea estricto hasta que las asignaciones del
-proceso estén controladas y probadas.
-
-## 8. Exportación
-
-El checkpoint nativo será la fuente de verdad durante el entrenamiento.
-GGUF será una exportación posterior para inferencia. La exportación requiere
-una arquitectura identificada y un mapeo validado de tensores y metadatos.
+El checkpoint nativo es la fuente de verdad durante el entrenamiento. GGUF se genera después de fijar la arquitectura y validar el mapeo de tensores y metadatos.
