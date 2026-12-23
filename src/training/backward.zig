@@ -385,3 +385,69 @@ test "GQA backward accumulates shared KV-head gradients" {
     try std.testing.expect(std.math.isFinite(dk[0]));
     for (dq) |value| try std.testing.expect(std.math.isFinite(value));
 }
+
+
+/// Row-wise RMSNorm backward for matrices [rows, hidden].
+/// Computes exact input and scale gradients; both destination buffers are
+/// accumulated into and must be zero-initialized by the caller.
+pub fn rmsNormRowsBackward(
+    input: []const f32,
+    scale: []const f32,
+    grad_output: []const f32,
+    rows: usize,
+    hidden_size: usize,
+    epsilon: f32,
+    grad_input: []f32,
+    grad_scale: []f32,
+) !void {
+    const elements = try std.math.mul(usize, rows, hidden_size);
+    if (rows == 0 or hidden_size == 0 or input.len != elements or
+        grad_output.len != elements or grad_input.len != elements or
+        scale.len != hidden_size or grad_scale.len != hidden_size)
+        return error.ShapeMismatch;
+    if (!(epsilon > 0) or !std.math.isFinite(epsilon))
+        return error.InvalidEpsilon;
+
+    const count: f64 = @floatFromInt(hidden_size);
+    for (0..rows) |row| {
+        const offset = row * hidden_size;
+        var square_sum: f64 = 0;
+        for (input[offset .. offset + hidden_size]) |x| {
+            if (!std.math.isFinite(x)) return error.NonFiniteTrainingValue;
+            square_sum += @as(f64, x) * x;
+        }
+        const inverse = 1.0 / @sqrt(square_sum / count + epsilon);
+        var projection: f64 = 0;
+        for (0..hidden_size) |column| {
+            const x = input[offset + column];
+            const gamma = scale[column];
+            const dy = grad_output[offset + column];
+            if (!std.math.isFinite(gamma) or !std.math.isFinite(dy))
+                return error.NonFiniteTrainingValue;
+            projection += @as(f64, dy) * gamma * x;
+            grad_scale[column] += dy * x * @as(f32, @floatCast(inverse));
+        }
+        const correction = inverse * inverse * inverse * projection / count;
+        for (0..hidden_size) |column| {
+            const index = offset + column;
+            grad_input[index] += @floatCast(
+                inverse * @as(f64, scale[column]) * grad_output[index] -
+                @as(f64, input[index]) * correction,
+            );
+        }
+    }
+}
+
+test "row-wise RMSNorm backward accumulates scale across tokens" {
+    const input = [_]f32{ 3, 4, 0, 2 };
+    const scale = [_]f32{ 1, 1 };
+    const dy = [_]f32{ 1, -1, 2, 1 };
+    var dx = [_]f32{ 0, 0, 0, 0 };
+    var dscale = [_]f32{ 0, 0 };
+    try rmsNormRowsBackward(&input, &scale, &dy, 2, 2, 0.00001, &dx, &dscale);
+    for (dx) |value| try std.testing.expect(std.math.isFinite(value));
+    try std.testing.expect(std.math.isFinite(dscale[0]));
+    try std.testing.expect(std.math.isFinite(dscale[1]));
+    try std.testing.expect(dscale[0] > 0);
+    try std.testing.expect(dscale[1] < 0);
+}
