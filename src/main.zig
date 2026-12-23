@@ -2,7 +2,6 @@ const std = @import("std");
 const trainer = @import("linear_trainer.zig");
 
 pub fn main() !void {
-    const stdout = std.io.getStdOut().writer();
     const samples = [_]trainer.Sample{
         .{ .input = -2, .target = -3 },
         .{ .input = -1, .target = -1 },
@@ -18,7 +17,7 @@ pub fn main() !void {
         .seed = 2026,
     });
 
-    try stdout.print(
+    std.debug.print(
         "NVB Trainer — Navaja Labs\n" ++
             "Entrenamiento local de demostracion (regresion lineal)\n" ++
             "Epocas: {d}\nLoss inicial: {d:.8}\nLoss final: {d:.8}\n" ++
