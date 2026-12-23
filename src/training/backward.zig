@@ -707,3 +707,140 @@ test "integrated GQA attention backward propagates value and output gradients" {
     try std.testing.expect(!std.mem.allEqual(f32, &dout, 0));
     try std.testing.expect(!std.mem.allEqual(f32, &dv_weights, 0));
 }
+
+
+/// Complete MLP residual branch backward:
+/// y = residual + Down(SiLU(Gate(RMSNorm(residual))) * Up(RMSNorm(residual))).
+/// Parameter and residual destinations are accumulators supplied zeroed by caller.
+pub fn swigluMlpResidualNormBackward(
+    allocator: std.mem.Allocator,
+    residual_input: []const f32,
+    norm_input: []const f32,
+    norm_scale: []const f32,
+    gate_pre: []const f32,
+    up_pre: []const f32,
+    down_weights: []const f32,
+    gate_weights: []const f32,
+    up_weights: []const f32,
+    grad_output: []const f32,
+    rows: usize,
+    hidden_size: usize,
+    intermediate_size: usize,
+    epsilon: f32,
+    grad_residual: []f32,
+    grad_norm_scale: []f32,
+    grad_gate_weights: []f32,
+    grad_up_weights: []f32,
+    grad_down_weights: []f32,
+) !void {
+    const elements = try std.math.mul(usize, rows, hidden_size);
+    if (residual_input.len != elements or norm_input.len != elements or
+        grad_output.len != elements or grad_residual.len != elements or
+        norm_scale.len != hidden_size or grad_norm_scale.len != hidden_size)
+        return error.ShapeMismatch;
+
+    const grad_norm_input = try allocator.alloc(f32, elements);
+    defer allocator.free(grad_norm_input);
+    const grad_from_norm = try allocator.alloc(f32, elements);
+    defer allocator.free(grad_from_norm);
+    @memset(grad_norm_input, 0);
+    @memset(grad_from_norm, 0);
+
+    try swigluMlpBackward(
+        allocator, norm_input, gate_pre, up_pre, down_weights, gate_weights,
+        up_weights, grad_output, rows, hidden_size, intermediate_size,
+        grad_norm_input, grad_gate_weights, grad_up_weights, grad_down_weights,
+    );
+    try rmsNormRowsBackward(
+        residual_input, norm_scale, grad_norm_input, rows, hidden_size,
+        epsilon, grad_from_norm, grad_norm_scale,
+    );
+    for (grad_residual, grad_output, grad_from_norm) |*dst, direct, through_norm|
+        dst.* += direct + through_norm;
+}
+
+/// Complete attention residual branch backward:
+/// y = residual + O(GQA(RoPE(Q/K), V)), with Q/K/V projected from RMSNorm(residual).
+pub fn groupedAttentionResidualNormBackward(
+    allocator: std.mem.Allocator,
+    residual_input: []const f32,
+    norm_input: []const f32,
+    norm_scale: []const f32,
+    q_rope: []const f32,
+    k_rope: []const f32,
+    v: []const f32,
+    attended: []const f32,
+    attention_output_weights: []const f32,
+    query_weights: []const f32,
+    key_weights: []const f32,
+    value_weights: []const f32,
+    grad_output: []const f32,
+    rows: usize,
+    hidden_size: usize,
+    query_heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    rope_theta: f32,
+    epsilon: f32,
+    grad_residual: []f32,
+    grad_norm_scale: []f32,
+    grad_attention_output_weights: []f32,
+    grad_query_weights: []f32,
+    grad_key_weights: []f32,
+    grad_value_weights: []f32,
+) !void {
+    const elements = try std.math.mul(usize, rows, hidden_size);
+    if (residual_input.len != elements or norm_input.len != elements or
+        grad_output.len != elements or grad_residual.len != elements or
+        norm_scale.len != hidden_size or grad_norm_scale.len != hidden_size)
+        return error.ShapeMismatch;
+
+    const grad_norm_input = try allocator.alloc(f32, elements);
+    defer allocator.free(grad_norm_input);
+    const grad_from_norm = try allocator.alloc(f32, elements);
+    defer allocator.free(grad_from_norm);
+    @memset(grad_norm_input, 0);
+    @memset(grad_from_norm, 0);
+
+    try groupedAttentionProjectionBackward(
+        allocator, norm_input, q_rope, k_rope, v, attended,
+        attention_output_weights, query_weights, key_weights, value_weights,
+        grad_output, rows, hidden_size, query_heads, kv_heads, head_dim,
+        rope_theta, grad_norm_input, grad_attention_output_weights,
+        grad_query_weights, grad_key_weights, grad_value_weights,
+    );
+    try rmsNormRowsBackward(
+        residual_input, norm_scale, grad_norm_input, rows, hidden_size,
+        epsilon, grad_from_norm, grad_norm_scale,
+    );
+    for (grad_residual, grad_output, grad_from_norm) |*dst, direct, through_norm|
+        dst.* += direct + through_norm;
+}
+
+test "MLP residual and RMSNorm backward joins direct and normalized paths" {
+    const residual = [_]f32{ 1, 2 };
+    const normalized = [_]f32{ 0.5, 1 };
+    const scale = [_]f32{ 1, 1 };
+    const gate_pre = [_]f32{ 0.5, -0.5 };
+    const up_pre = [_]f32{ 2, 3 };
+    const gate_weights = [_]f32{ 0.5, 0, 0, 0.5 };
+    const up_weights = [_]f32{ 1, 0, 0, 1 };
+    const down_weights = [_]f32{ 1, 0, 0, 1 };
+    const dy = [_]f32{ 1, 1 };
+    var dx = [_]f32{ 0, 0 };
+    var dscale = [_]f32{ 0, 0 };
+    var dgate = [_]f32{ 0, 0, 0, 0 };
+    var dup = [_]f32{ 0, 0, 0, 0 };
+    var ddown = [_]f32{ 0, 0, 0, 0 };
+    try swigluMlpResidualNormBackward(
+        std.testing.allocator, &residual, &normalized, &scale,
+        &gate_pre, &up_pre, &down_weights, &gate_weights, &up_weights,
+        &dy, 1, 2, 2, 0.00001, &dx, &dscale, &dgate, &dup, &ddown,
+    );
+    for (dx) |value| try std.testing.expect(std.math.isFinite(value));
+    try std.testing.expect(dx[0] > 0 and dx[1] > 0);
+    try std.testing.expect(!std.mem.allEqual(f32, &dscale, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dgate, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dup, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &ddown, 0));
+}
