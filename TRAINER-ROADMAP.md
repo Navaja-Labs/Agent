@@ -4,11 +4,11 @@
 
 Entrenar modelos originales de Navaja Labs desde inicialización aleatoria. El entrenador no es un wrapper de frameworks externos ni descargará pesos de terceros.
 
-## Fase 0 — Base y operación offline
+## Fase 0 — Base, seguridad y operación offline
 
 - [x] Crear estructura del proyecto y documentación.
-- [x] Evitar dependencias externas declaradas.
-- [ ] Verificar compilación reproducible con Zig 0.13.0.
+- [x] Evitar dependencias externas declaradas.\n- [x] Añadir verificación Ed25519 de autorizaciones de entrenamiento NVB.\n- [x] Vincular manifiestos firmados a hashes SHA-256 de arquitectura y dataset.\n- [ ] Provisionar la clave pública raíz oficial compartida con Launcher/runtime.\n- [ ] Añadir verificación SHA-256 incremental para datasets grandes.
+- [ ] Verificar compilación reproducible con Zig 0.17.1.
 - [ ] Añadir CI reproducible cuando exista un entorno adecuado.
 
 ## Fase 1 — Núcleo numérico
