@@ -40,7 +40,7 @@ pub const Tokenizer = struct {
     /// Encodes UTF-8 text as bytes and applies merges in rank order.
     /// The output is caller-owned and always fits within input byte length.
     pub fn encode(self: Tokenizer, text: []const u8, add_bos: bool, add_eos: bool) ![]u32 {
-        const extra: usize = @intFromBool(add_bos) + @intFromBool(add_eos);
+        const extra: usize = @as(usize, @intFromBool(add_bos)) + @as(usize, @intFromBool(add_eos));
         const capacity = try std.math.add(usize, text.len, extra);
         const tokens = try self.allocator.alloc(u32, capacity);
         errdefer self.allocator.free(tokens);
