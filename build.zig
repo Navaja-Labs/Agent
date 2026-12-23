@@ -95,6 +95,13 @@ pub fn build(b: *std.Build) void {
     const transformer_tests = b.addTest(.{ .root_module = transformer_module });
     const inference_tests = b.addTest(.{ .root_module = inference_module });
 
+    const objective_module = b.createModule(.{
+        .root_source_file = b.path("src/training/objective.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const objective_tests = b.addTest(.{ .root_module = objective_module });
+
     const optimizer_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/training/adamw.zig"),
@@ -113,6 +120,7 @@ pub fn build(b: *std.Build) void {
     const run_transformer = b.addRunArtifact(transformer_tests);
     const run_inference = b.addRunArtifact(inference_tests);
     const run_optimizer = b.addRunArtifact(optimizer_tests);
+    const run_objective = b.addRunArtifact(objective_tests);
 
     const test_step = b.step("test", "Run NVB security, manifest, and runtime tests");
     test_step.dependOn(&run_security.step);
@@ -125,4 +133,5 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_transformer.step);
     test_step.dependOn(&run_inference.step);
     test_step.dependOn(&run_optimizer.step);
+    test_step.dependOn(&run_objective.step);
 }
