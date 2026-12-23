@@ -86,6 +86,27 @@ fn parseManifest(bytes: []const u8) !Authorization {
     };
 }
 
+
+/// Comprueba que los archivos locales corresponden exactamente a los hashes
+/// incluidos en el manifiesto firmado. La carga por streaming se añadirá cuando
+/// el pipeline de datasets esté implementado.
+pub fn verifyTrainingInputs(
+    authorization: Authorization,
+    architecture_bytes: []const u8,
+    dataset_bytes: []const u8,
+) VerifyError!void {
+    if (!matchesSha256(authorization.architecture_sha256, architecture_bytes) or
+        !matchesSha256(authorization.dataset_sha256, dataset_bytes))
+        return error.InvalidDigest;
+}
+
+fn matchesSha256(expected_hex: []const u8, contents: []const u8) bool {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(contents, &digest, .{});
+    const actual = std.fmt.bytesToHex(digest, .lower);
+    return std.mem.eql(u8, expected_hex, &actual);
+}
+
 fn valueAfter(line: []const u8, prefix: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, line, prefix)) return null;
     return line[prefix.len..];
