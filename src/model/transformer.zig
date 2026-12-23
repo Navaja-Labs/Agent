@@ -39,7 +39,7 @@ const Layer = struct {
 
     fn init(allocator: std.mem.Allocator, config: ModelConfig, seed: u64) !Layer {
         const h: usize = config.hidden_size;
-        const kv_width: usize = @as(usize, config.key_value_heads) * config.headDimension();
+        const kv_width: usize = @as(usize, config.key_value_heads) * @as(usize, config.headDimension());
         const attention_norm = try allocator.alloc(f32, h);
         errdefer allocator.free(attention_norm);
         const ffn_norm = try allocator.alloc(f32, h);
@@ -55,9 +55,9 @@ const Layer = struct {
         errdefer value.deinit();
         var attention_output = try Dense.init(allocator, h, h, seed ^ 0x404);
         errdefer attention_output.deinit();
-        var gate = try Dense.init(allocator, config.intermediate_size, h, seed ^ 0x505);
+        var gate = try Dense.init(allocator, @as(usize, config.intermediate_size), h, seed ^ 0x505);
         errdefer gate.deinit();
-        var up = try Dense.init(allocator, config.intermediate_size, h, seed ^ 0x606);
+        var up = try Dense.init(allocator, @as(usize, config.intermediate_size), h, seed ^ 0x606);
         errdefer up.deinit();
         var down = try Dense.init(allocator, h, config.intermediate_size, seed ^ 0x707);
         errdefer down.deinit();
@@ -104,16 +104,16 @@ pub const Model = struct {
         var model = Model{
             .allocator = allocator,
             .config = config,
-            .embeddings = try Matrix.init(allocator, config.vocab_size, config.hidden_size),
+            .embeddings = try Matrix.init(allocator, @as(usize, config.vocab_size), @as(usize, config.hidden_size)),
             .layers = &.{},
             .final_norm = &.{},
             .tile = @max(tile, 1),
         };
         errdefer model.deinit();
         randomize(&model.embeddings, seed, 0.02);
-        model.final_norm = try allocator.alloc(f32, config.hidden_size);
+        model.final_norm = try allocator.alloc(f32, @as(usize, config.hidden_size));
         @memset(model.final_norm, 1);
-        model.layers = try allocator.alloc(Layer, config.layer_count);
+        model.layers = try allocator.alloc(Layer, @as(usize, config.layer_count));
         for (model.layers, 0..) |*layer, index| {
             layer.* = try Layer.init(allocator, config, seed +% @as(u64, @intCast(index + 1)) *% 0x9e3779b97f4a7c15);
             model.initialized_layers += 1;
