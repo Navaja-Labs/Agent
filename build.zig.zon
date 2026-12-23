@@ -1,6 +1,13 @@
 .{
     .name = .nvb_nano_q4_1b,
     .version = "0.1.0",
+    .fingerprint = 0xdb488603a58e282b,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+    },
 }
