@@ -23,7 +23,7 @@ La firma Ed25519 binaria de 64 bytes se entrega en un archivo separado. La firma
 - La clave pública raíz está compilada en el Trainer; nunca se confía en una clave pública adjunta al manifiesto.
 - Solo se aceptan publisher `Navaja-Labs`, trainer `nvb-trainer` e identificadores de modelo con prefijo `nvb-`.
 - El manifiesto liga la autorización al hash SHA-256 de la arquitectura y del dataset.
-- `verifyTrainingInputs` comprueba que los archivos locales coincidan con esos hashes.
+- `verifyPackage` es el punto de entrada recomendado: valida la firma y comprueba que los archivos locales coincidan con los hashes mediante `verifyTrainingInputs`.
 - Una firma ausente, inválida o emitida por otra clave debe detener el entrenamiento.
 - No se necesita Internet: manifiesto, firma, archivos y clave pública están localmente.
 
