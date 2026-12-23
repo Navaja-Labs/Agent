@@ -394,12 +394,12 @@ fn decoderBlockLossForTest(
     model: *const transformer_mod.Model,
     tokens: []const u32,
     upstream: []const f32,
-) !f32 {
+) !f64 {
     var tape = try model.forwardTape(tokens);
     defer tape.deinit();
-    var loss: f32 = 0;
+    var loss: f64 = 0;
     for (tape.final_norm_input.data, upstream) |value, gradient|
-        loss += value * gradient;
+        loss += @as(f64, value) * @as(f64, gradient);
     return loss;
 }
 
@@ -500,8 +500,8 @@ fn checkIsolatedDecoderBranchInputGradient(
         parameter.* = original - step;
         const minus = try decoderBlockLossForTest(model, tokens, upstream);
         parameter.* = original;
-        const numerical = (plus - minus) / (2 * step);
-        try std.testing.expectApproxEqAbs(grad_input[column], numerical, tolerance);
+        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, step));
+        try std.testing.expectApproxEqAbs(@as(f64, grad_input[column]), numerical, @as(f64, tolerance));
     }
 }
 
@@ -648,11 +648,11 @@ test "finite-difference check validates full decoder block gradients end to end"
         parameter.* = original - step;
         const minus = try decoderBlockLossForTest(&model, &tokens, &upstream);
         parameter.* = original;
-        const numerical = (plus - minus) / (2 * step);
+        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, step));
         try std.testing.expectApproxEqAbs(
-            grad_input[column],
+            @as(f64, grad_input[column]),
             numerical,
-            tolerance,
+            @as(f64, tolerance),
         );
     }
 }
