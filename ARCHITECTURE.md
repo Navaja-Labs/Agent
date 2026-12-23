@@ -70,6 +70,20 @@ El contexto inicial de 2,048 tokens es una decisión conservadora para V1. No se
 
 El tamaño Q4 exacto depende del tipo de bloque y metadatos GGUF que se elijan cuando existan los kernels de cuantización y dequantización. Q4 no reduce el número de parámetros.
 
+## Implementación del runtime (etapas 1–5)
+
+La rama incluye ahora una primera implementación en Zig de los componentes previos al entrenamiento:
+
+1. **Tensor:** matrices FP32 row-major con multiplicación bloqueada, multiplicación por transpuesta, suma residual, RMSNorm, softmax, SiLU y RoPE en `src/runtime/tensor.zig`.
+2. **Operaciones matriciales:** kernels CPU portables, sin BLAS ni dependencias externas. El tamaño de bloque se proporciona al runtime; SmartCache no controla físicamente las cachés.
+3. **Tokenizer:** byte fallback UTF-8, IDs reservados BOS/EOS/UNK y aplicación de merges BPE ordenados en `src/model/tokenizer.zig`. La tabla BPE final de 32,000 tokens todavía debe suministrarse como recurso local; no se ha entrenado ni incluido un vocabulario final.
+4. **Transformer:** forward pass causal con Q/K/V/O, atención causal, RoPE, RMSNorm pre-norm, SwiGLU, residuales y embeddings compartidos en `src/model/transformer.zig`.
+5. **Inferencia:** generación autoregresiva greedy o por temperatura en `src/runtime/inference.zig`. Esta versión recalcula el contexto completo por token y todavía no tiene KV cache.
+
+Los tests nuevos usan configuraciones diminutas sintéticas para comprobar las operaciones sin reservar los varios GiB que exigiría instanciar todos los pesos FP32 de NVB Nano 1B. La inicialización determinista de esos tests **no es entrenamiento ni produce pesos conversacionales**.
+
+**Pendiente antes de una inferencia real con NVB Nano:** cargador de pesos autenticados y GGUF, tabla BPE local definitiva, KV cache y pruebas de rendimiento/memoria. La etapa 6 (entrenamiento del modelo desde cero) no forma parte de esta implementación.
+
 ## Compatibilidad GGUF
 
 El runtime NVB será responsable de interpretar el identificador `nvb_transformer` y sus metadatos. No se debe etiquetar el modelo como arquitectura Llama ni reutilizar pesos de otros modelos. El exportador debe escribir las dimensiones, RoPE, RMSNorm, SwiGLU, contexto, tokenizer y tensores con nombres y formas acordados por el runtime NVB.
