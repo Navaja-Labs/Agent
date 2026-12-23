@@ -81,7 +81,7 @@ test "greedy sampler selects the largest logit" {
 }
 
 test "autoregressive generation runs with a tiny local model" {
-    var config = transformer.ModelConfig{
+    const config = transformer.ModelConfig{
         .vocab_size = 259,
         .hidden_size = 8,
         .intermediate_size = 16,
