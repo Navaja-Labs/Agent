@@ -492,13 +492,13 @@ fn checkIsolatedDecoderBranchInputGradient(
     });
 
     try checkDecoderInputGradients(
-        model, tokens, upstream, &grad_input, 0.01, 0.003,
+        model, tape.layer_inputs[0].data, tokens.len, upstream,
+        &grad_input, 0.01, 0.003,
     );
 }
 
-/// Compares decoderLayerBackward input gradients against perturbations of
-/// each token embedding independently. This catches position-offset mistakes
-/// that a first-token-only check cannot distinguish.
+/// Compares decoderLayerBackward input gradients against direct perturbations
+/// of every residual-stream position, independently of the embedding table.
 /// Evaluates one decoder block from an explicit residual-stream input.
 /// Unlike embedding perturbations, this changes exactly one layer-input scalar.
 fn decoderBlockLossForInputTest(
