@@ -21,7 +21,9 @@ pub fn verify(
 }
 
 test "Ed25519 accepts authentic message and rejects altered message" {
-    const key_pair = try Ed25519.KeyPair.create(null);
+    var seed: [Ed25519.KeyPair.seed_length]u8 = undefined;
+    @memset(&seed, 0x42);
+    const key_pair = try Ed25519.KeyPair.generateDeterministic(seed);
     const message = "NAVAJA-NVB-MANIFEST-V1\npackage=nvb-nano-q4-1b";
     const signature = try key_pair.sign(message, null);
     const signature_bytes = signature.toBytes();
