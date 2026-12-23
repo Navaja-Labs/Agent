@@ -41,7 +41,11 @@ pub const ModelConfig = struct {
         const layers: u64 = self.layer_count;
 
         const embedding = try std.math.mul(u64, vocab, h);
-        const attention = try std.math.mul(u64, 4, try std.math.mul(u64, h, h));
+        const q_and_output = try std.math.mul(u64, 2, try std.math.mul(u64, h, h));
+        const kv_width = try std.math.divExact(u64,
+            try std.math.mul(u64, h, self.key_value_heads), self.attention_heads);
+        const key_and_value = try std.math.mul(u64, 2, try std.math.mul(u64, h, kv_width));
+        const attention = try std.math.add(u64, q_and_output, key_and_value);
         const mlp = try std.math.mul(u64, 3, try std.math.mul(u64, h, intermediate));
         const norms = try std.math.mul(u64, 2, h);
         const per_layer = try std.math.add(u64, try std.math.add(u64, attention, mlp), norms);
