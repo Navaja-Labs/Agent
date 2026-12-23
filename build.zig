@@ -145,6 +145,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     causal_lm_module.addImport("backward", backward_module);
+    causal_lm_module.addImport("tensor", tensor_module);
     const causal_lm_tests = b.addTest(.{ .root_module = causal_lm_module });
 
     const run_security = b.addRunArtifact(security_tests);
