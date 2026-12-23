@@ -490,7 +490,6 @@ fn checkIsolatedDecoderBranchInputGradient(
         .grad_down_weights = &grad_down,
     });
 
-    const step: f32 = 0.001;
     const tolerance: f32 = 0.003;
     // Input-gradient checks use a wider central-difference interval because
     // the forward kernels accumulate in f32; this reduces subtraction noise.
