@@ -765,23 +765,35 @@ fn swigluResidualNormLossForTest(
     return loss;
 }
 
+const DiagnosticForward = enum { attention, swiglu, swiglu_residual_norm };
+
 fn expectFiniteDifferenceInputGradient(
+    model: *const transformer_mod.Model,
+    kind: DiagnosticForward,
+    upstream: []const f32,
     analytical: []const f32,
     original: []const f32,
-    evaluate: anytype,
     step: f32,
     tolerance: f64,
 ) !void {
     if (analytical.len != original.len) return error.ShapeMismatch;
     for (original, 0..) |value, index| {
-        var plus = try std.testing.allocator.dupe(f32, original);
+        const plus = try std.testing.allocator.dupe(f32, original);
         defer std.testing.allocator.free(plus);
-        var minus = try std.testing.allocator.dupe(f32, original);
+        const minus = try std.testing.allocator.dupe(f32, original);
         defer std.testing.allocator.free(minus);
         plus[index] = value + step;
         minus[index] = value - step;
-        const loss_plus = try evaluate(plus);
-        const loss_minus = try evaluate(minus);
+        const loss_plus = switch (kind) {
+            .attention => try attentionProjectionLossForTest(model, plus, 2, upstream),
+            .swiglu => try swigluLossForTest(model, plus, 2, upstream),
+            .swiglu_residual_norm => try swigluResidualNormLossForTest(model, plus, 2, upstream),
+        };
+        const loss_minus = switch (kind) {
+            .attention => try attentionProjectionLossForTest(model, minus, 2, upstream),
+            .swiglu => try swigluLossForTest(model, minus, 2, upstream),
+            .swiglu_residual_norm => try swigluResidualNormLossForTest(model, minus, 2, upstream),
+        };
         const numerical = (loss_plus - loss_minus) / (2.0 * @as(f64, step));
         try std.testing.expectApproxEqAbs(
             @as(f64, analytical[index]), numerical, tolerance,
@@ -821,14 +833,8 @@ test "finite-difference validates GQA attention projection gradient at normalize
         &grad_input, &grad_output_weights, &grad_query, &grad_key, &grad_value,
     );
     try expectFiniteDifferenceInputGradient(
-        &grad_input,
-        activations.attention_norm_input.data,
-        struct {
-            fn run(m: *const transformer_mod.Model, values: []const f32, dy: []const f32) !f64 {
-                return attentionProjectionLossForTest(m, values, 2, dy);
-            }
-        }.run.bind(.{ &model, &upstream }),
-        0.01, 0.003,
+        &model, .attention, &upstream, &grad_input,
+        activations.attention_norm_input.data, 0.01, 0.003,
     );
 }
 
@@ -859,14 +865,8 @@ test "finite-difference validates SwiGLU MLP gradient at normalized input bounda
         &grad_input, &grad_gate, &grad_up, &grad_down,
     );
     try expectFiniteDifferenceInputGradient(
-        &grad_input,
-        activations.ffn_norm_input.data,
-        struct {
-            fn run(m: *const transformer_mod.Model, values: []const f32, dy: []const f32) !f64 {
-                return swigluLossForTest(m, values, 2, dy);
-            }
-        }.run.bind(.{ &model, &upstream }),
-        0.01, 0.003,
+        &model, .swiglu, &upstream, &grad_input,
+        activations.ffn_norm_input.data, 0.01, 0.003,
     );
 }
 
@@ -902,13 +902,7 @@ test "finite-difference validates complete SwiGLU residual and RMSNorm input gra
         &grad_residual, &grad_scale, &grad_gate, &grad_up, &grad_down,
     );
     try expectFiniteDifferenceInputGradient(
-        &grad_residual,
-        activations.ffn_residual_input.data,
-        struct {
-            fn run(m: *const transformer_mod.Model, values: []const f32, dy: []const f32) !f64 {
-                return swigluResidualNormLossForTest(m, values, 2, dy);
-            }
-        }.run.bind(.{ &model, &upstream }),
-        0.01, 0.003,
+        &model, .swiglu_residual_norm, &upstream, &grad_residual,
+        activations.ffn_residual_input.data, 0.01, 0.003,
     );
 }
