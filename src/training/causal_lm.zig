@@ -391,7 +391,6 @@ test "full causal trainer reduces loss on a tiny repeated sequence" {
 /// forward implementation. The final RMSNorm is intentionally excluded: this
 /// test isolates decoderLayerBackward's output boundary.
 fn decoderBlockLossForTest(
-    allocator: std.mem.Allocator,
     model: *const transformer_mod.Model,
     tokens: []const u32,
     upstream: []const f32,
@@ -427,16 +426,16 @@ test "finite-difference check validates full decoder block gradients end to end"
     var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
     defer activations.deinit();
 
-    var grad_input = [_]f32{0} ** 8;
-    var grad_attention_norm = [_]f32{0} ** 4;
-    var grad_attention_output = [_]f32{0} ** 16;
-    var grad_query = [_]f32{0} ** 16;
-    var grad_key = [_]f32{0} ** 8;
-    var grad_value = [_]f32{0} ** 8;
-    var grad_ffn_norm = [_]f32{0} ** 4;
-    var grad_gate = [_]f32{0} ** 16;
-    var grad_up = [_]f32{0} ** 16;
-    var grad_down = [_]f32{0} ** 16;
+    var grad_input = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_attention_norm = [_]f32{ 0, 0, 0, 0 };
+    var grad_attention_output = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_query = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_key = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_value = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_ffn_norm = [_]f32{ 0, 0, 0, 0 };
+    var grad_gate = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_up = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_down = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     const layer = model.layers[0];
     try backward.decoderLayerBackward(std.testing.allocator, .{
@@ -503,9 +502,9 @@ test "finite-difference check validates full decoder block gradients end to end"
     for (checks) |check| {
         const original = check.parameter[check.index];
         check.parameter[check.index] = original + step;
-        const plus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        const plus = try decoderBlockLossForTest(&model, &tokens, &upstream);
         check.parameter[check.index] = original - step;
-        const minus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        const minus = try decoderBlockLossForTest(&model, &tokens, &upstream);
         check.parameter[check.index] = original;
         const numerical = (plus - minus) / (2 * step);
         try std.testing.expectApproxEqAbs(check.analytical[check.index], numerical, tolerance);
@@ -517,9 +516,9 @@ test "finite-difference check validates full decoder block gradients end to end"
     for (embedding_row, 0..) |*parameter, column| {
         const original = parameter.*;
         parameter.* = original + step;
-        const plus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        const plus = try decoderBlockLossForTest(&model, &tokens, &upstream);
         parameter.* = original - step;
-        const minus = try decoderBlockLossForTest(std.testing.allocator, &model, &tokens, &upstream);
+        const minus = try decoderBlockLossForTest(&model, &tokens, &upstream);
         parameter.* = original;
         const numerical = (plus - minus) / (2 * step);
         try std.testing.expectApproxEqAbs(
