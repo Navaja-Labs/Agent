@@ -258,7 +258,7 @@ fn causalAttention(
 }
 
 test "tiny causal Transformer produces finite vocabulary logits" {
-    var config = ModelConfig{
+    const config = ModelConfig{
         .vocab_size = 32,
         .hidden_size = 16,
         .intermediate_size = 32,
