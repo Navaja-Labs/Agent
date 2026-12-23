@@ -6,7 +6,7 @@ extern "c" fn getchar() c_int;
 const allocator = std.heap.page_allocator;
 const max_manifest_size = 1024 * 1024;
 const max_model_size = 2 * 1024 * 1024 * 1024;
-const trusted_public_key = [_]u8{0} ** Ed25519.PublicKey.encoded_length;
+const trusted_public_key: [Ed25519.PublicKey.encoded_length]u8 = @splat(0);
 
 const VerifiedManifest = struct {
     package: []const u8,
