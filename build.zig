@@ -67,20 +67,33 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    const transformer_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/model/transformer.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
+    const tensor_module = b.createModule(.{
+        .root_source_file = b.path("src/runtime/tensor.zig"),
+        .target = target,
+        .optimize = optimize,
     });
-    const inference_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/runtime/inference.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
+    const tokenizer_module = b.createModule(.{
+        .root_source_file = b.path("src/model/tokenizer.zig"),
+        .target = target,
+        .optimize = optimize,
     });
+    const transformer_module = b.createModule(.{
+        .root_source_file = b.path("src/model/transformer.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    transformer_module.addImport("tensor", tensor_module);
+
+    const inference_module = b.createModule(.{
+        .root_source_file = b.path("src/runtime/inference.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    inference_module.addImport("transformer", transformer_module);
+    inference_module.addImport("tokenizer", tokenizer_module);
+
+    const transformer_tests = b.addTest(.{ .root_module = transformer_module });
+    const inference_tests = b.addTest(.{ .root_module = inference_module });
 
     const run_security = b.addRunArtifact(security_tests);
     const run_manifest = b.addRunArtifact(manifest_tests);
