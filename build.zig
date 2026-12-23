@@ -53,12 +53,44 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
+    const tensor_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/runtime/tensor.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const tokenizer_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/model/tokenizer.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const transformer_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/model/transformer.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const inference_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/runtime/inference.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
 
     const run_security = b.addRunArtifact(security_tests);
     const run_manifest = b.addRunArtifact(manifest_tests);
     const run_smart_cache = b.addRunArtifact(smart_cache_tests);
     const run_detection = b.addRunArtifact(detection_tests);
     const run_model_config = b.addRunArtifact(model_config_tests);
+    const run_tensor = b.addRunArtifact(tensor_tests);
+    const run_tokenizer = b.addRunArtifact(tokenizer_tests);
+    const run_transformer = b.addRunArtifact(transformer_tests);
+    const run_inference = b.addRunArtifact(inference_tests);
 
     const test_step = b.step("test", "Run NVB security, manifest, and runtime tests");
     test_step.dependOn(&run_security.step);
@@ -66,4 +98,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_smart_cache.step);
     test_step.dependOn(&run_detection.step);
     test_step.dependOn(&run_model_config.step);
+    test_step.dependOn(&run_tensor.step);
+    test_step.dependOn(&run_tokenizer.step);
+    test_step.dependOn(&run_transformer.step);
+    test_step.dependOn(&run_inference.step);
 }
