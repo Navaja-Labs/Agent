@@ -146,9 +146,14 @@ test "signed authorization accepts Navaja Labs model and binds exact manifest" {
 
     const authorization = try verifyWithKey(manifest, &signature_bytes, &public_key_bytes);
     try std.testing.expectEqualStrings("nvb-nano-q4-1b", authorization.model_id);
+    const allocator = std.testing.allocator;
+    const altered = try allocator.dupe(u8, manifest);
+    defer allocator.free(altered);
+    const digest_offset = std.mem.indexOf(u8, altered, "aaaaaaaa") orelse unreachable;
+    altered[digest_offset] = 'c';
     try std.testing.expectError(
         error.InvalidSignature,
-        verifyWithKey(manifest ++ " ", &signature_bytes, &public_key_bytes),
+        verifyWithKey(altered, &signature_bytes, &public_key_bytes),
     );
 }
 
