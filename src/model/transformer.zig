@@ -8,7 +8,7 @@ const config_mod = @import("config.zig");
 const Matrix = tensor.Matrix;
 pub const ModelConfig = config_mod.ModelConfig;
 
-const Dense = struct {
+pub const Dense = struct {
     weight: Matrix, // [output_features, input_features]
 
     fn init(allocator: std.mem.Allocator, output_features: usize, input_features: usize, seed: u64) !Dense {
@@ -26,7 +26,7 @@ const Dense = struct {
     }
 };
 
-const Layer = struct {
+pub const Layer = struct {
     attention_norm: []f32,
     ffn_norm: []f32,
     query: Dense,
