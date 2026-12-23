@@ -6,6 +6,7 @@ const transformer_mod = @import("transformer");
 const objective = @import("objective");
 const adamw_mod = @import("adamw");
 const backward = @import("backward");
+const tensor = @import("tensor");
 
 pub const StepResult = objective.StepResult;
 
@@ -668,5 +669,246 @@ test "finite-difference check validates full decoder block gradients end to end"
     // Validate each token position independently against the real forward pass.
     try checkDecoderInputGradients(
         &model, &tokens, &upstream, &grad_input, 0.01, @as(f64, tolerance),
+    );
+}
+
+
+/// Re-evaluates the attention projection branch from a supplied normalized
+/// residual stream. Used only by finite-difference diagnostics.
+fn attentionProjectionLossForTest(
+    model: *const transformer_mod.Model,
+    normalized_values: []const f32,
+    rows: usize,
+    upstream: []const f32,
+) !f64 {
+    const layer = model.layers[0];
+    var input = try tensor.Matrix.init(std.testing.allocator, rows, model.config.hidden_size);
+    defer input.deinit();
+    @memcpy(input.data, normalized_values);
+
+    var q = try layer.query.apply(input, model.tile);
+    defer q.deinit();
+    var k = try layer.key.apply(input, model.tile);
+    defer k.deinit();
+    var v = try layer.value.apply(input, model.tile);
+    defer v.deinit();
+    try tensor.applyRope(&q, model.config.attention_heads, 0, model.config.rope_theta);
+    try tensor.applyRope(&k, model.config.key_value_heads, 0, model.config.rope_theta);
+    var attended = try transformer_mod.causalAttention(
+        std.testing.allocator, q, k, v,
+        model.config.attention_heads, model.config.key_value_heads,
+    );
+    defer attended.deinit();
+    var output = try layer.attention_output.apply(attended, model.tile);
+    defer output.deinit();
+
+    var loss: f64 = 0;
+    for (output.data, upstream) |value, gradient|
+        loss += @as(f64, value) * gradient;
+    return loss;
+}
+
+/// Re-evaluates the SwiGLU MLP from a supplied normalized residual stream.
+fn swigluLossForTest(
+    model: *const transformer_mod.Model,
+    normalized_values: []const f32,
+    rows: usize,
+    upstream: []const f32,
+) !f64 {
+    const layer = model.layers[0];
+    var input = try tensor.Matrix.init(std.testing.allocator, rows, model.config.hidden_size);
+    defer input.deinit();
+    @memcpy(input.data, normalized_values);
+
+    var gate = try layer.gate.apply(input, model.tile);
+    defer gate.deinit();
+    var up = try layer.up.apply(input, model.tile);
+    defer up.deinit();
+    for (gate.data, up.data) |*g, u| g.* = tensor.silu(g.*) * u;
+    var output = try layer.down.apply(gate, model.tile);
+    defer output.deinit();
+
+    var loss: f64 = 0;
+    for (output.data, upstream) |value, gradient|
+        loss += @as(f64, value) * gradient;
+    return loss;
+}
+
+/// Re-evaluates residual + MLP(RMSNorm(residual)) for the complete FFN branch.
+fn swigluResidualNormLossForTest(
+    model: *const transformer_mod.Model,
+    residual_values: []const f32,
+    rows: usize,
+    upstream: []const f32,
+) !f64 {
+    const layer = model.layers[0];
+    var residual = try tensor.Matrix.init(std.testing.allocator, rows, model.config.hidden_size);
+    defer residual.deinit();
+    @memcpy(residual.data, residual_values);
+
+    var normalized = try tensor.Matrix.init(std.testing.allocator, rows, model.config.hidden_size);
+    defer normalized.deinit();
+    try tensor.rmsNormRows(
+        residual, layer.ffn_norm, model.config.rms_norm_epsilon, &normalized,
+    );
+    var gate = try layer.gate.apply(normalized, model.tile);
+    defer gate.deinit();
+    var up = try layer.up.apply(normalized, model.tile);
+    defer up.deinit();
+    for (gate.data, up.data) |*g, u| g.* = tensor.silu(g.*) * u;
+    var branch = try layer.down.apply(gate, model.tile);
+    defer branch.deinit();
+
+    var loss: f64 = 0;
+    for (residual.data, branch.data, upstream) |skip, value, gradient|
+        loss += (@as(f64, skip) + value) * gradient;
+    return loss;
+}
+
+fn expectFiniteDifferenceInputGradient(
+    analytical: []const f32,
+    original: []const f32,
+    evaluate: anytype,
+    step: f32,
+    tolerance: f64,
+) !void {
+    if (analytical.len != original.len) return error.ShapeMismatch;
+    for (original, 0..) |value, index| {
+        var plus = try std.testing.allocator.dupe(f32, original);
+        defer std.testing.allocator.free(plus);
+        var minus = try std.testing.allocator.dupe(f32, original);
+        defer std.testing.allocator.free(minus);
+        plus[index] = value + step;
+        minus[index] = value - step;
+        const loss_plus = try evaluate(plus);
+        const loss_minus = try evaluate(minus);
+        const numerical = (loss_plus - loss_minus) / (2.0 * @as(f64, step));
+        try std.testing.expectApproxEqAbs(
+            @as(f64, analytical[index]), numerical, tolerance,
+        );
+    }
+}
+
+test "finite-difference validates GQA attention projection gradient at normalized input boundary" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    var grad_input = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_output_weights = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_query = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_key = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_value = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    try backward.groupedAttentionProjectionBackward(
+        std.testing.allocator,
+        activations.attention_norm_input.data,
+        activations.q_rope.data, activations.k_rope.data,
+        activations.v.data, activations.attended.data,
+        model.layers[0].attention_output.weight.data,
+        model.layers[0].query.weight.data, model.layers[0].key.weight.data,
+        model.layers[0].value.weight.data, &upstream,
+        2, 4, 2, 1, 2, config.rope_theta,
+        &grad_input, &grad_output_weights, &grad_query, &grad_key, &grad_value,
+    );
+    try expectFiniteDifferenceInputGradient(
+        &grad_input,
+        activations.attention_norm_input.data,
+        struct {
+            fn run(m: *const transformer_mod.Model, values: []const f32, dy: []const f32) !f64 {
+                return attentionProjectionLossForTest(m, values, 2, dy);
+            }
+        }.run.bind(.{ &model, &upstream }),
+        0.01, 0.003,
+    );
+}
+
+test "finite-difference validates SwiGLU MLP gradient at normalized input boundary" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    var grad_input = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_gate = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_up = grad_gate;
+    var grad_down = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try backward.swigluMlpBackward(
+        std.testing.allocator, activations.ffn_norm_input.data,
+        activations.gate_pre.data, activations.up_pre.data,
+        model.layers[0].down.weight.data, model.layers[0].gate.weight.data,
+        model.layers[0].up.weight.data, &upstream, 2, 4, 4,
+        &grad_input, &grad_gate, &grad_up, &grad_down,
+    );
+    try expectFiniteDifferenceInputGradient(
+        &grad_input,
+        activations.ffn_norm_input.data,
+        struct {
+            fn run(m: *const transformer_mod.Model, values: []const f32, dy: []const f32) !f64 {
+                return swigluLossForTest(m, values, 2, dy);
+            }
+        }.run.bind(.{ &model, &upstream }),
+        0.01, 0.003,
+    );
+}
+
+test "finite-difference validates complete SwiGLU residual and RMSNorm input gradient" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    var grad_residual = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_scale = [_]f32{ 0, 0, 0, 0 };
+    var grad_gate = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_up = grad_gate;
+    var grad_down = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try backward.swigluMlpResidualNormBackward(
+        std.testing.allocator,
+        activations.ffn_residual_input.data,
+        activations.ffn_norm_input.data,
+        model.layers[0].ffn_norm,
+        activations.gate_pre.data, activations.up_pre.data,
+        model.layers[0].down.weight.data,
+        model.layers[0].gate.weight.data, model.layers[0].up.weight.data,
+        &upstream, 2, 4, 4, config.rms_norm_epsilon,
+        &grad_residual, &grad_scale, &grad_gate, &grad_up, &grad_down,
+    );
+    try expectFiniteDifferenceInputGradient(
+        &grad_residual,
+        activations.ffn_residual_input.data,
+        struct {
+            fn run(m: *const transformer_mod.Model, values: []const f32, dy: []const f32) !f64 {
+                return swigluResidualNormLossForTest(m, values, 2, dy);
+            }
+        }.run.bind(.{ &model, &upstream }),
+        0.01, 0.003,
     );
 }
