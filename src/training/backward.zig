@@ -370,13 +370,13 @@ test "causal attention backward produces finite accumulated gradients" {
 }
 
 test "GQA backward accumulates shared KV-head gradients" {
-    const q = [_]f32{ 1, 0, 0, 1 };
-    const k = [_]f32{ 1, 0 };
-    const v = [_]f32{ 2, 3 };
-    const dy = [_]f32{ 1, 1, 1, 1 };
-    var dq = [_]f32{ 0, 0, 0, 0 };
-    var dk = [_]f32{ 0, 0 };
-    var dv = [_]f32{ 0, 0 };
+    const q = [_]f32{ 1, 0 };
+    const k = [_]f32{ 1 };
+    const v = [_]f32{ 2 };
+    const dy = [_]f32{ 1, 1 };
+    var dq = [_]f32{ 0, 0 };
+    var dk = [_]f32{ 0 };
+    var dv = [_]f32{ 0 };
     try groupedCausalAttentionBackward(
         std.testing.allocator, &q, &k, &v, 1, 2, 1, 1,
         &dy, &dq, &dk, &dv,
