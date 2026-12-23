@@ -42,14 +42,14 @@ pub fn estimate(config: config_mod.ModelConfig, sequence_length: usize, batch_si
     // attention output + SwiGLU gate/up/activation + conservative backward
     // scratch. This is a planning bound, not an exact allocator trace.
     var per_layer_values = try std.math.mul(u64, hidden, 8);
-    per_layer_values = try std.math.add(per_layer_values, heads_width);
-    per_layer_values = try std.math.add(per_layer_values, try std.math.mul(u64, kv_width, 2));
-    per_layer_values = try std.math.add(per_layer_values, try std.math.mul(u64, intermediate, 5));
+    per_layer_values = try std.math.add(u64, per_layer_values, heads_width);
+    per_layer_values = try std.math.add(u64, per_layer_values, try std.math.mul(u64, kv_width, 2));
+    per_layer_values = try std.math.add(u64, per_layer_values, try std.math.mul(u64, intermediate, 5));
     const activation_elements = try std.math.mul(tokens, try std.math.mul(layers, per_layer_values));
     const activation_bytes = try std.math.mul(activation_elements, @sizeOf(f32));
-    var total = try std.math.add(weight_bytes, gradient_bytes);
-    total = try std.math.add(total, optimizer_bytes);
-    total = try std.math.add(total, activation_bytes);
+    var total = try std.math.add(u64, weight_bytes, gradient_bytes);
+    total = try std.math.add(u64, total, optimizer_bytes);
+    total = try std.math.add(u64, total, activation_bytes);
 
     return .{
         .parameter_count = params,
