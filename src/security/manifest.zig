@@ -25,12 +25,12 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Manifest {
     if (!validIdentifier(package) or !validIdentifier(version) or !validIdentifier(platform))
         return error.InvalidMetadata;
 
-    var entries = std.ArrayList(Entry).init(allocator);
-    errdefer entries.deinit();
+    var entries: std.ArrayList(Entry) = .empty;
+    errdefer entries.deinit(allocator);
     var previous_path: ?[]const u8 = null;
     while (lines.next()) |line| {
         if (line.len == 0) continue;
-        if (entries.items.len >= 2) return error.MultipleModelFiles;
+        if (entries.items.len >= 1) return error.MultipleModelFiles;
         if (!std.mem.startsWith(u8, line, "file=")) return error.InvalidEntry;
         const body = line[5..];
         const tab = std.mem.indexOfScalar(u8, body, '\t') orelse return error.InvalidEntry;
@@ -42,7 +42,7 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Manifest {
         if (previous_path) |previous| {
             if (std.mem.order(u8, previous, path) != .lt) return error.EntriesNotStrictlySorted;
         }
-        try entries.append(.{ .path = path, .sha256_hex = hash });
+        try entries.append(allocator, .{ .path = path, .sha256_hex = hash });
         previous_path = path;
     }
     if (entries.items.len == 0) return error.EmptyFileList;
@@ -50,7 +50,7 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Manifest {
         .package = package,
         .version = version,
         .platform = platform,
-        .entries = try entries.toOwnedSlice(),
+        .entries = try entries.toOwnedSlice(allocator),
     };
 }
 
