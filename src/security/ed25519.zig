@@ -35,7 +35,7 @@ test "Ed25519 accepts authentic message and rejects altered message" {
 }
 
 test "Ed25519 rejects malformed lengths" {
-    const short_key = [_]u8{0} ** 32;
+    const short_key = [_]u8{0};
     try std.testing.expectError(
         error.InvalidSignatureLength,
         verify("x", "short", &short_key),
