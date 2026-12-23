@@ -173,7 +173,7 @@ pub fn main() void {
 }
 
 test "identifies GGUF magic and supported versions" {
-    var header = [_]u8{0} ** 24;
+    var header = ([_]u8{0})[0..24].*;
     @memcpy(header[0..4], "GGUF");
     std.mem.writeInt(u32, header[4..8], 3, .little);
     try verifyGguf(&header);
