@@ -1,7 +1,7 @@
 .{
     .name = .nvb_launcher,
     .version = "0.1.0",
-    .fingerprint = 0xdb488603a58e282b,
+    .fingerprint = 0xca66515f1a490c09,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
