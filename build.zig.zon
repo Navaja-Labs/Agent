@@ -1,6 +1,6 @@
 .{
     .name = "nvb-nano-q4-1b",
     .version = "0.1.0",
-    .minimum_zig_version = "0.13.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{},
 }
