@@ -17,18 +17,18 @@ pub fn rmsNormBackward(
     if (!(epsilon > 0) or !std.math.isFinite(epsilon)) return error.InvalidEpsilon;
 
     var square_sum: f64 = 0;
-    for (input) |x| square_sum += @as(f64, x) * x;
+    for (input) |x| square_sum += @as(f64, x) * @as(f64, x);
     const count: f64 = @floatFromInt(input.len);
     const inverse = 1.0 / @sqrt(square_sum / count + epsilon);
     var projection: f64 = 0;
     for (input, scale, grad_output) |x, gamma, dy| {
         if (!std.math.isFinite(x) or !std.math.isFinite(gamma) or !std.math.isFinite(dy))
             return error.NonFiniteTrainingValue;
-        projection += @as(f64, dy) * gamma * x;
+        projection += @as(f64, dy) * @as(f64, gamma) * @as(f64, x);
     }
     const correction = inverse * inverse * inverse * projection / count;
     for (input, scale, grad_output, grad_input, grad_scale) |x, gamma, dy, *dx, *dgamma| {
-        dx.* = @floatCast(inverse * gamma * dy - @as(f64, x) * correction);
+        dx.* = @floatCast(inverse * @as(f64, gamma) * @as(f64, dy) - @as(f64, x) * correction);
         dgamma.* += dy * x * @as(f32, @floatCast(inverse));
     }
 }
@@ -147,7 +147,7 @@ pub fn causalAttentionBackward(
         var sum: f64 = 0;
         for (probabilities[0 .. position + 1]) |*score| {
             score.* = @floatCast(@exp(@as(f64, score.* - maximum)));
-            sum += score.*;
+            sum += @as(f64, score.*);
         }
         for (probabilities[0 .. position + 1]) |*p| p.* = @floatCast(@as(f64, p.*) / sum);
 
