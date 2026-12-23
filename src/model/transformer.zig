@@ -6,7 +6,7 @@ const tensor = @import("tensor");
 const config_mod = @import("config.zig");
 
 const Matrix = tensor.Matrix;
-const ModelConfig = config_mod.ModelConfig;
+pub const ModelConfig = config_mod.ModelConfig;
 
 const Dense = struct {
     weight: Matrix, // [output_features, input_features]
