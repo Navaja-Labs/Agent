@@ -45,3 +45,7 @@ El proyecto no declara paquetes externos ni dependencias remotas. Con Zig instal
 ## Próximas etapas
 
 Autodiff general, parámetros tensoriales, optimizadores, datasets locales por streaming, tokenizer propio, Transformer causal, checkpoints reanudables y exportación GGUF validada.
+
+## Pipeline de datos — primera etapa
+
+Se añadió `src/data/source_policy.zig`, una política local que valida aprobación manual, HTTPS, hosts permitidos, licencias y SHA-256 esperado. No descarga ni ejecuta contenido. El cliente HTTP seguro, la verificación incremental de archivos y el importador JSONL siguen pendientes; consulta [DATA-PIPELINE.md](DATA-PIPELINE.md) para el alcance exacto.
