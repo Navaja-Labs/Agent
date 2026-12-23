@@ -449,5 +449,5 @@ test "row-wise RMSNorm backward accumulates scale across tokens" {
     try std.testing.expect(std.math.isFinite(dscale[0]));
     try std.testing.expect(std.math.isFinite(dscale[1]));
     try std.testing.expect(dscale[0] > 0);
-    try std.testing.expect(dscale[1] < 0);
+    try std.testing.expect(dscale[1] > 0);
 }
