@@ -175,6 +175,53 @@ pub fn causalAttentionBackward(
     }
 }
 
+
+/// Backward for a bias-free dense layer Y = X * transpose(W).
+/// X=[rows,input], W=[output,input], dY=[rows,output].
+/// dX and dW are accumulated into caller-zeroed buffers.
+pub fn denseBackward(
+    input: []const f32,
+    weights: []const f32,
+    grad_output: []const f32,
+    rows: usize,
+    input_size: usize,
+    output_size: usize,
+    grad_input: []f32,
+    grad_weights: []f32,
+) !void {
+    const input_count = try std.math.mul(usize, rows, input_size);
+    const weight_count = try std.math.mul(usize, output_size, input_size);
+    const output_count = try std.math.mul(usize, rows, output_size);
+    if (rows == 0 or input_size == 0 or output_size == 0 or
+        input.len != input_count or weights.len != weight_count or
+        grad_output.len != output_count or grad_input.len != input_count or
+        grad_weights.len != weight_count)
+        return error.ShapeMismatch;
+    for (0..rows) |row| {
+        for (0..output_size) |out| {
+            const upstream = grad_output[row * output_size + out];
+            if (!std.math.isFinite(upstream)) return error.NonFiniteTrainingValue;
+            for (0..input_size) |column| {
+                const weight_index = out * input_size + column;
+                const input_index = row * input_size + column;
+                grad_input[input_index] += upstream * weights[weight_index];
+                grad_weights[weight_index] += upstream * input[input_index];
+            }
+        }
+    }
+}
+
+test "dense backward accumulates input and weight gradients" {
+    const input = [_]f32{ 1, 2, 3, 4 };
+    const weights = [_]f32{ 2, 0, 0, 3 };
+    const dy = [_]f32{ 1, 2 };
+    var dx = [_]f32{ 0, 0, 0, 0 };
+    var dw = [_]f32{ 0, 0, 0, 0 };
+    try denseBackward(&input, &weights, &dy, 1, 2, 2, &dx, &dw);
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 2, 3 }, &dx);
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 1, 2, 2, 4 }, &dw);
+}
+
 test "RMSNorm backward produces finite gradients" {
     const x = [_]f32{ 3, 4 };
     const gamma = [_]f32{ 1, 1 };
