@@ -1,0 +1,179 @@
+const std = @import("std");
+const Ed25519 = std.crypto.sign.Ed25519;
+
+extern "c" fn getchar() c_int;
+
+const allocator = std.heap.page_allocator;
+const max_manifest_size = 1024 * 1024;
+const max_model_size = 2 * 1024 * 1024 * 1024;
+const trusted_public_key = [_]u8{0} ** Ed25519.PublicKey.encoded_length;
+
+const VerifiedManifest = struct {
+    package: []const u8,
+    version: []const u8,
+    expected_hash: []const u8,
+    model_name: []const u8,
+};
+
+fn readLineAlloc(a: std.mem.Allocator) ![]u8 {
+    var line: std.ArrayList(u8) = .empty;
+    errdefer line.deinit(a);
+    while (true) {
+        const ch = getchar();
+        if (ch == -1 or ch == 10) break;
+        if (ch != 13) try line.append(a, @intCast(ch));
+        if (line.items.len > 4096) return error.InputTooLong;
+    }
+    return try line.toOwnedSlice(a);
+}
+
+fn readFile(path: []const u8, limit: usize) ![]u8 {
+    return std.fs.cwd().readFileAlloc(allocator, path, limit);
+}
+
+fn verifyGguf(bytes: []const u8) !void {
+    if (bytes.len < 24) return error.GgufTooSmall;
+    if (!std.mem.eql(u8, bytes[0..4], "GGUF")) return error.InvalidGgufMagic;
+    const version = std.mem.readInt(u32, bytes[4..8], .little);
+    if (version < 2 or version > 3) return error.UnsupportedGgufVersion;
+    const tensor_count = std.mem.readInt(u64, bytes[8..16], .little);
+    const metadata_count = std.mem.readInt(u64, bytes[16..24], .little);
+    if (tensor_count > 1_000_000 or metadata_count > 1_000_000)
+        return error.InvalidGgufHeader;
+}
+
+fn parseManifest(bytes: []const u8) !VerifiedManifest {
+    if (bytes.len == 0 or bytes.len > max_manifest_size) return error.InvalidManifestSize;
+    if (bytes[bytes.len - 1] != 10 or std.mem.indexOfScalar(u8, bytes, 13) != null)
+        return error.NonCanonicalManifest;
+    var lines = std.mem.splitScalar(u8, bytes, 10);
+    if (!std.mem.eql(u8, lines.next() orelse return error.InvalidManifest, "NAVAJA-NVB-MANIFEST-V1"))
+        return error.InvalidManifestVersion;
+    const package_line = lines.next() orelse return error.MissingPackage;
+    const version_line = lines.next() orelse return error.MissingVersion;
+    const platform_line = lines.next() orelse return error.MissingPlatform;
+    if (!std.mem.startsWith(u8, package_line, "package=") or
+        !std.mem.startsWith(u8, version_line, "version=") or
+        !std.mem.startsWith(u8, platform_line, "platform=")) return error.InvalidManifestMetadata;
+    const package = package_line[8..];
+    const version = version_line[8..];
+    if (!validIdentifier(package) or !validIdentifier(version) or
+        !validIdentifier(platform_line[9..])) return error.InvalidManifestMetadata;
+    const file_line = lines.next() orelse return error.MissingModelEntry;
+    if (!std.mem.startsWith(u8, file_line, "file=")) return error.InvalidModelEntry;
+    const body = file_line[5..];
+    const tab = std.mem.indexOfScalar(u8, body, 9) orelse return error.InvalidModelEntry;
+    const hash = body[0..tab];
+    const model_name = body[tab + 1 ..];
+    if (hash.len != 64 or !isLowerHex(hash)) return error.InvalidManifestHash;
+    if (!safeFilename(model_name) or !std.mem.endsWith(u8, model_name, ".gguf"))
+        return error.InvalidManifestPath;
+    if ((lines.next() orelse "").len != 0) return error.MultipleManifestEntries;
+    return .{ .package = package, .version = version, .expected_hash = hash, .model_name = model_name };
+}
+
+fn validIdentifier(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '.') return false;
+    }
+    return true;
+}
+fn safeFilename(s: []const u8) bool {
+    if (s.len == 0 or std.mem.indexOfAny(u8, s, "/\\:") != null or
+        std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    return true;
+}
+fn isLowerHex(s: []const u8) bool {
+    for (s) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
+    return true;
+}
+fn verifyHash(expected: []const u8, data: []const u8) !void {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
+    const actual = std.fmt.bytesToHex(digest, .lower);
+    if (!std.mem.eql(u8, expected, &actual)) return error.ModelHashMismatch;
+}
+fn verifySignature(manifest: []const u8, signature_bytes: []const u8) !void {
+    if (trusted_public_key.len != Ed25519.PublicKey.encoded_length or
+        std.mem.allEqual(u8, &trusted_public_key, 0)) return error.TrustedKeyNotConfigured;
+    if (signature_bytes.len != Ed25519.Signature.encoded_length) return error.InvalidSignatureLength;
+    const key = try Ed25519.PublicKey.fromBytes(trusted_public_key);
+    const sig_raw: [Ed25519.Signature.encoded_length]u8 = signature_bytes[0..].*;
+    const sig = Ed25519.Signature.fromBytes(sig_raw);
+    try sig.verify(manifest, key);
+}
+
+fn verifyModel(path: []const u8) !void {
+    const model = try readFile(path, max_model_size);
+    defer allocator.free(model);
+    try verifyGguf(model);
+
+    const manifest_path = try std.fmt.allocPrint(allocator, "{s}.nvb-manifest", .{path});
+    defer allocator.free(manifest_path);
+    const signature_path = try std.fmt.allocPrint(allocator, "{s}.sig", .{manifest_path});
+    defer allocator.free(signature_path);
+
+    const manifest_bytes = try readFile(manifest_path, max_manifest_size);
+    defer allocator.free(manifest_bytes);
+    const signature = try readFile(signature_path, Ed25519.Signature.encoded_length);
+    defer allocator.free(signature);
+
+    const manifest = try parseManifest(manifest_bytes);
+    const basename = std.fs.path.basename(path);
+    if (!std.mem.eql(u8, basename, manifest.model_name)) return error.ManifestModelNameMismatch;
+    try verifyHash(manifest.expected_hash, model);
+    try verifySignature(manifest_bytes, signature);
+    std.debug.print("\nModelo autentico: {s} v{s}\n", .{ manifest.package, manifest.version });
+}
+
+pub fn main() void {
+    std.debug.print(
+        \\========================================
+        \\       NVB LAUNCHER | NAVAJA LABS
+        \\========================================
+        \\Autenticacion local de modelos GGUF
+        \\Escribe la ruta del archivo .gguf.
+        \\Ruta: 
+    , .{});
+    const path = readLineAlloc(allocator) catch {
+        std.debug.print("\nNo se pudo leer la ruta.\n", .{});
+        return;
+    };
+    defer allocator.free(path);
+    if (path.len == 0) {
+        std.debug.print("No se indico ningun archivo.\n", .{});
+        return;
+    }
+    if (!std.mem.endsWith(u8, path, ".gguf")) {
+        std.debug.print("Rechazado: el archivo debe terminar en .gguf.\n", .{});
+        return;
+    }
+    verifyModel(path) catch |err| {
+        std.debug.print("Verificacion rechazada: {s}\n", .{@errorName(err)});
+        if (err == error.TrustedKeyNotConfigured) {
+            std.debug.print("La clave publica raiz de Navaja Labs aun no esta configurada. No se acepta el modelo.\n", .{});
+        }
+        return;
+    };
+    std.debug.print("Integridad y firma verificadas. Runtime de inferencia: pendiente de integrar.\n", .{});
+}
+
+test "identifies GGUF magic and supported versions" {
+    var header = [_]u8{0} ** 24;
+    @memcpy(header[0..4], "GGUF");
+    std.mem.writeInt(u32, header[4..8], 3, .little);
+    try verifyGguf(&header);
+    header[0] = 'X';
+    try std.testing.expectError(error.InvalidGgufMagic, verifyGguf(&header));
+}
+test "manifest parser accepts canonical one-model manifest" {
+    const data = "NAVAJA-NVB-MANIFEST-V1\npackage=nvb-nano-q4-1b\nversion=0.1.0\nplatform=linux-x86_64\nfile=0000000000000000000000000000000000000000000000000000000000000000\tmodel.gguf\n";
+    const parsed = try parseManifest(data);
+    try std.testing.expectEqualStrings("nvb-nano-q4-1b", parsed.package);
+    try std.testing.expectEqualStrings("model.gguf", parsed.model_name);
+}
+test "manifest rejects path traversal" {
+    const data = "NAVAJA-NVB-MANIFEST-V1\npackage=nvb\nversion=1\nplatform=linux\nfile=0000000000000000000000000000000000000000000000000000000000000000\t../model.gguf\n";
+    try std.testing.expectError(error.InvalidManifestPath, parseManifest(data));
+}
