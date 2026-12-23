@@ -43,8 +43,10 @@ fn verifyWithKey(
         return error.InvalidPublicKey;
 
     const parsed = parseManifest(manifest_bytes) catch return error.InvalidManifest;
-    const key_raw: [Ed25519.PublicKey.encoded_length]u8 = public_key_bytes[0..].*;
-    const sig_raw: [Ed25519.Signature.encoded_length]u8 = signature_bytes[0..].*;
+    var key_raw: [Ed25519.PublicKey.encoded_length]u8 = undefined;
+    var sig_raw: [Ed25519.Signature.encoded_length]u8 = undefined;
+    @memcpy(&key_raw, public_key_bytes);
+    @memcpy(&sig_raw, signature_bytes);
     const key = Ed25519.PublicKey.fromBytes(key_raw) catch return error.InvalidPublicKey;
     const signature = Ed25519.Signature.fromBytes(sig_raw);
     signature.verify(manifest_bytes, key) catch return error.InvalidSignature;
@@ -147,7 +149,9 @@ fn allZero(bytes: []const u8) bool {
 }
 
 test "signed authorization accepts Navaja Labs model and binds exact manifest" {
-    const key_pair = try Ed25519.KeyPair.create(null);
+    // Semilla fija únicamente para que el test sea reproducible; nunca se usa en producción.
+    const test_seed = [_]u8{0x42} ** Ed25519.KeyPair.seed_length;
+    const key_pair = try Ed25519.KeyPair.generateDeterministic(test_seed);
     const manifest =
         "NAVAJA-NVB-TRAINING-V1\n" ++
         "publisher=Navaja-Labs\n" ++
