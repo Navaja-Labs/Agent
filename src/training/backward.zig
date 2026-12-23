@@ -161,7 +161,7 @@ pub fn causalAttentionBackward(
             const gv = grad_v[key_pos * head_dim ..][0..head_dim];
             for (gv, dy) |*dst, upstream| dst.* += probabilities[key_pos] * upstream;
         }
-        var gq = grad_q[position * head_dim ..][0..head_dim];
+        const gq = grad_q[position * head_dim ..][0..head_dim];
         for (0..position + 1) |key_pos| {
             const p = probabilities[key_pos];
             const ds = p * (grad_probabilities[key_pos] - @as(f32, @floatCast(weighted_gradient)));
@@ -174,7 +174,6 @@ pub fn causalAttentionBackward(
         }
     }
 }
-
 
 /// Backward for a bias-free dense layer Y = X * transpose(W).
 /// X=[rows,input], W=[output,input], dY=[rows,output].
@@ -212,13 +211,13 @@ pub fn denseBackward(
 }
 
 test "dense backward accumulates input and weight gradients" {
-    const input = [_]f32{ 1, 2, 3, 4 };
+    const input = [_]f32{ 1, 2 };
     const weights = [_]f32{ 2, 0, 0, 3 };
     const dy = [_]f32{ 1, 2 };
-    var dx = [_]f32{ 0, 0, 0, 0 };
+    var dx = [_]f32{ 0, 0 };
     var dw = [_]f32{ 0, 0, 0, 0 };
     try denseBackward(&input, &weights, &dy, 1, 2, 2, &dx, &dw);
-    try std.testing.expectEqualSlices(f32, &[_]f32{ 2, 3 }, &dx);
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 2, 6 }, &dx);
     try std.testing.expectEqualSlices(f32, &[_]f32{ 1, 2, 2, 4 }, &dw);
 }
 
