@@ -602,6 +602,36 @@ test "forward training tape records every block input and final hidden states" {
     try std.testing.expectEqualSlices(f32, reference.data, tape.final_hidden.data);
 }
 
+test "layer activation recomputation creates backward-ready tensors" {
+    const config = ModelConfig{
+        .vocab_size = 16,
+        .hidden_size = 8,
+        .intermediate_size = 16,
+        .layer_count = 2,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 8,
+    };
+    var model = try Model.init(std.testing.allocator, config, 321, 4);
+    defer model.deinit();
+    var tape = try model.forwardTape(&[_]u32{ 1, 2, 3 });
+    defer tape.deinit();
+
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    try std.testing.expectEqual(@as(usize, 3), activations.attention_norm_input.rows);
+    try std.testing.expectEqual(@as(usize, 8), activations.q_rope.cols);
+    try std.testing.expectEqual(@as(usize, 4), activations.k_rope.cols);
+    try std.testing.expectEqual(@as(usize, 4), activations.v.cols);
+    try std.testing.expectEqual(@as(usize, 8), activations.attended.cols);
+    try std.testing.expectEqual(@as(usize, 3), activations.ffn_residual_input.rows);
+    try std.testing.expectEqual(@as(usize, 16), activations.gate_pre.cols);
+    try std.testing.expectEqual(@as(usize, 16), activations.up_pre.cols);
+    for (activations.gate_pre.data) |value| try std.testing.expect(std.math.isFinite(value));
+    for (activations.up_pre.data) |value| try std.testing.expect(std.math.isFinite(value));
+}
+
 test "causal attention rejects incompatible head layouts" {
     var q = try Matrix.init(std.testing.allocator, 2, 8);
     defer q.deinit();
