@@ -150,7 +150,8 @@ fn allZero(bytes: []const u8) bool {
 
 test "signed authorization accepts Navaja Labs model and binds exact manifest" {
     // Semilla fija únicamente para que el test sea reproducible; nunca se usa en producción.
-    const test_seed = [_]u8{0x42} ** Ed25519.KeyPair.seed_length;
+    var test_seed: [Ed25519.KeyPair.seed_length]u8 = undefined;
+    @memset(&test_seed, 0x42);
     const key_pair = try Ed25519.KeyPair.generateDeterministic(test_seed);
     const manifest =
         "NAVAJA-NVB-TRAINING-V1\n" ++
