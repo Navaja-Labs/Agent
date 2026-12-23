@@ -617,6 +617,16 @@ pub fn groupedAttentionProjectionBackward(
     const grad_v_input = try allocator.alloc(f32, input_count);
     defer allocator.free(grad_v_input);
 
+    @memset(grad_attended, 0);
+    @memset(grad_q_rope, 0);
+    @memset(grad_k_rope, 0);
+    @memset(grad_v, 0);
+    @memset(grad_q, 0);
+    @memset(grad_k, 0);
+    @memset(grad_q_input, 0);
+    @memset(grad_k_input, 0);
+    @memset(grad_v_input, 0);
+
     try denseBackward(
         attended, attention_output_weights, grad_output,
         rows, hidden_size, hidden_size, grad_attended, grad_attention_output_weights,
@@ -627,7 +637,6 @@ pub fn groupedAttentionProjectionBackward(
     );
 
     @memcpy(grad_q, grad_q_rope);
-    @memcpy(grad_k_rope, grad_k_rope);
     for (0..rows) |position| {
         try ropeBackward(
             grad_q[position * hidden_size ..][0..hidden_size],
