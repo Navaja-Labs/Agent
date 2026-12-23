@@ -22,7 +22,8 @@ pub fn main() !void {
             "Entrenamiento local de demostracion (regresion lineal)\n" ++
             "Epocas: {d}\nLoss inicial: {d:.8}\nLoss final: {d:.8}\n" ++
             "Parametros aprendidos: weight={d:.5}, bias={d:.5}\n" ++
-            "Sin dependencias externas ni acceso a Internet.\n",
+            "Pipeline de datos: politica de fuentes controladas disponible.\n" ++
+            "Descarga HTTP e importacion JSONL: pendientes.\n",
         .{
             report.epochs_completed,
             report.initial_loss,
@@ -36,4 +37,5 @@ pub fn main() !void {
 test {
     _ = @import("tensor.zig");
     _ = @import("linear_trainer.zig");
+    _ = @import("data/source_policy.zig");
 }
