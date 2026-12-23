@@ -81,6 +81,9 @@ fn windowsDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
     const union_offset = pointer_bytes + 4;
     const record_size = if (pointer_bytes == 8) 32 else 20;
     var result = scheduler.CacheInfo{ .logical_cores = cpuCount(), .detected = false };
+    var seen_l1 = false;
+    var seen_l2 = false;
+    var seen_l3 = false;
     var offset: usize = 0;
     var found = false;
     while (offset + record_size <= required) : (offset += record_size) {
