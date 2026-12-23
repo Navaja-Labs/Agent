@@ -170,11 +170,11 @@ pub const Model = struct {
         }
 
         const checkpoints = try self.allocator.alloc(Matrix, self.layers.len);
+        var checkpoint_count: usize = 0;
         errdefer {
             for (checkpoints[0..checkpoint_count]) |*matrix| matrix.deinit();
             self.allocator.free(checkpoints);
         }
-        var checkpoint_count: usize = 0;
 
         for (self.layers) |layer| {
             checkpoints[checkpoint_count] = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
