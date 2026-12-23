@@ -17,7 +17,9 @@ La rama prioriza la cadena de confianza antes del motor de inferencia:
 - El parser de paquete exige exactamente un modelo con extensión `.gguf`.
 - Pruebas automatizadas mediante `zig build test`.
 
-El motor de inferencia Zig y la lectura real de GGUF/Q4 todavía no están implementados.
+La configuración candidata del Transformer ya está descrita en `src/model/config.zig` y cuenta parámetros de forma comprobable: 19 capas, dimensión oculta 2048, 16 cabezas, MLP 5504, vocabulario 32000 y contexto 2048. La estimación es de 1,026,897,920 parámetros con embeddings compartidos. Esta configuración es una línea base de diseño, todavía revisable antes de entrenar.
+
+El tokenizer, el motor de inferencia Zig y la lectura real de GGUF/Q4 todavía no están implementados. No existen pesos entrenados todavía.
 
 ## Compilar y probar
 
