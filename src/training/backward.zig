@@ -1100,3 +1100,110 @@ pub fn decoderStackBackward(
     }
     return current;
 }
+
+
+test "finite-difference check validates dense backward input and weight gradients" {
+    const input = [_]f32{ 0.3, -0.7 };
+    const weights = [_]f32{ 0.2, -0.4, 0.6, 0.1, -0.3, 0.5 };
+    const upstream = [_]f32{ 0.7, -0.2, 0.4 };
+    var grad_input = [_]f32{ 0, 0 };
+    var grad_weights = [_]f32{ 0, 0, 0, 0, 0, 0 };
+    try denseBackward(&input, &weights, &upstream, 1, 2, 3, &grad_input, &grad_weights);
+
+    const step: f32 = 0.001;
+    for (input, 0..) |_, index| {
+        var plus = input;
+        var minus = input;
+        plus[index] += step;
+        minus[index] -= step;
+        var loss_plus: f32 = 0;
+        var loss_minus: f32 = 0;
+        for (0..3) |out| {
+            loss_plus += upstream[out] *
+                (weights[out * 2] * plus[0] + weights[out * 2 + 1] * plus[1]);
+            loss_minus += upstream[out] *
+                (weights[out * 2] * minus[0] + weights[out * 2 + 1] * minus[1]);
+        }
+        const numerical = (loss_plus - loss_minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_input[index], numerical, 0.0005);
+    }
+
+    for (weights, 0..) |_, index| {
+        var plus = weights;
+        var minus = weights;
+        plus[index] += step;
+        minus[index] -= step;
+        const out = index / 2;
+        const column = index % 2;
+        const loss_plus = upstream[out] *
+            (plus[out * 2] * input[0] + plus[out * 2 + 1] * input[1]);
+        const loss_minus = upstream[out] *
+            (minus[out * 2] * input[0] + minus[out * 2 + 1] * input[1]);
+        const numerical = (loss_plus - loss_minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_weights[index], numerical, 0.0005);
+        _ = column;
+    }
+}
+
+test "finite-difference check validates row-wise RMSNorm input and scale gradients" {
+    const input = [_]f32{ 0.8, -0.3, 0.2, 1.1 };
+    const scale = [_]f32{ 1.2, 0.7 };
+    const upstream = [_]f32{ 0.4, -0.6, 0.3, 0.9 };
+    const epsilon: f32 = 0.00001;
+    var grad_input = [_]f32{ 0, 0, 0, 0 };
+    var grad_scale = [_]f32{ 0, 0 };
+    try rmsNormRowsBackward(
+        &input, &scale, &upstream, 2, 2, epsilon, &grad_input, &grad_scale,
+    );
+
+    const step: f32 = 0.001;
+    for (input, 0..) |_, index| {
+        var plus = input;
+        var minus = input;
+        plus[index] += step;
+        minus[index] -= step;
+        var loss_plus: f32 = 0;
+        var loss_minus: f32 = 0;
+        for (0..2) |row| {
+            var plus_square: f32 = 0;
+            var minus_square: f32 = 0;
+            for (0..2) |column| {
+                plus_square += plus[row * 2 + column] * plus[row * 2 + column];
+                minus_square += minus[row * 2 + column] * minus[row * 2 + column];
+            }
+            const plus_inverse = 1.0 / @sqrt(plus_square / 2.0 + epsilon);
+            const minus_inverse = 1.0 / @sqrt(minus_square / 2.0 + epsilon);
+            for (0..2) |column| {
+                const offset = row * 2 + column;
+                loss_plus += upstream[offset] * scale[column] * plus[offset] * plus_inverse;
+                loss_minus += upstream[offset] * scale[column] * minus[offset] * minus_inverse;
+            }
+        }
+        const numerical = (loss_plus - loss_minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_input[index], numerical, 0.001);
+    }
+
+    for (scale, 0..) |_, index| {
+        var plus = scale;
+        var minus = scale;
+        plus[index] += step;
+        minus[index] -= step;
+        var loss_plus: f32 = 0;
+        var loss_minus: f32 = 0;
+        for (0..2) |row| {
+            var square_sum: f32 = 0;
+            for (0..2) |column| {
+                const value = input[row * 2 + column];
+                square_sum += value * value;
+            }
+            const inverse = 1.0 / @sqrt(square_sum / 2.0 + epsilon);
+            for (0..2) |column| {
+                const offset = row * 2 + column;
+                loss_plus += upstream[offset] * plus[column] * input[offset] * inverse;
+                loss_minus += upstream[offset] * minus[column] * input[offset] * inverse;
+            }
+        }
+        const numerical = (loss_plus - loss_minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_scale[index], numerical, 0.001);
+    }
+}
