@@ -438,6 +438,58 @@ pub fn rmsNormRowsBackward(
     }
 }
 
+test "finite-difference validates four-wide row-wise RMSNorm input gradients" {
+    const input = [_]f32{
+        0.31, -0.72, 1.13, 0.48,
+        -0.91, 0.27, 0.64, 1.42,
+    };
+    const scale = [_]f32{ 1.1, 0.8, 1.25, 0.65 };
+    const upstream = [_]f32{
+        0.3, -0.2, 0.5, 0.1,
+        -0.4, 0.6, 0.2, -0.3,
+    };
+    const epsilon: f32 = 0.00001;
+    var analytical = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var scale_gradient = [_]f32{ 0, 0, 0, 0 };
+    try rmsNormRowsBackward(
+        &input, &scale, &upstream, 2, 4, epsilon,
+        &analytical, &scale_gradient,
+    );
+
+    const step: f32 = 0.01;
+    for (input, 0..) |_, index| {
+        var plus = input;
+        var minus = input;
+        plus[index] += step;
+        minus[index] -= step;
+        var loss_plus: f64 = 0;
+        var loss_minus: f64 = 0;
+        for (0..2) |row| {
+            var plus_square: f64 = 0;
+            var minus_square: f64 = 0;
+            for (0..4) |column| {
+                const px = plus[row * 4 + column];
+                const mx = minus[row * 4 + column];
+                plus_square += @as(f64, px) * px;
+                minus_square += @as(f64, mx) * mx;
+            }
+            const plus_inverse = 1.0 / @sqrt(plus_square / 4.0 + epsilon);
+            const minus_inverse = 1.0 / @sqrt(minus_square / 4.0 + epsilon);
+            for (0..4) |column| {
+                const offset = row * 4 + column;
+                const plus_value = @as(f64, plus[offset]) * plus_inverse * scale[column];
+                const minus_value = @as(f64, minus[offset]) * minus_inverse * scale[column];
+                loss_plus += @as(f64, upstream[offset]) * plus_value;
+                loss_minus += @as(f64, upstream[offset]) * minus_value;
+            }
+        }
+        const numerical = (loss_plus - loss_minus) / (2.0 * @as(f64, step));
+        try std.testing.expectApproxEqAbs(
+            @as(f64, analytical[index]), numerical, 0.0005,
+        );
+    }
+}
+
 test "row-wise RMSNorm backward accumulates scale across tokens" {
     const input = [_]f32{ 3, 4, 0, 2 };
     const scale = [_]f32{ 1, 1 };
