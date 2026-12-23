@@ -1063,3 +1063,39 @@ test "complete decoder layer backward composes FFN and attention residual branch
     try std.testing.expect(!std.mem.allEqual(f32, &dup, 0));
     try std.testing.expect(!std.mem.allEqual(f32, &ddown, 0));
 }
+
+
+/// Traverses a stack of decoder blocks in reverse execution order.
+/// inputs and gradients are stored in forward layer order. final_hidden_gradient
+/// is dLoss/d(final decoder residual stream), before the model's final RMSNorm.
+/// Each gradient destination must be zeroed before this call.
+pub fn decoderStackBackward(
+    allocator: std.mem.Allocator,
+    inputs: []const DecoderLayerBackwardInput,
+    gradients: []const DecoderLayerGradients,
+    final_hidden_gradient: []const f32,
+) ![]f32 {
+    if (inputs.len == 0 or inputs.len != gradients.len)
+        return error.InvalidLayerStack;
+    const expected = try std.math.mul(
+        usize,
+        inputs[inputs.len - 1].rows,
+        inputs[inputs.len - 1].hidden_size,
+    );
+    if (final_hidden_gradient.len != expected)
+        return error.ShapeMismatch;
+
+    var current = try allocator.dupe(f32, final_hidden_gradient);
+    errdefer allocator.free(current);
+
+    var index = inputs.len;
+    while (index > 0) {
+        index -= 1;
+        var layer_input = inputs[index];
+        layer_input.grad_output = current;
+        try decoderLayerBackward(allocator, layer_input, gradients[index]);
+        allocator.free(current);
+        current = try allocator.dupe(f32, gradients[index].grad_input);
+    }
+    return current;
+}
