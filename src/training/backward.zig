@@ -664,3 +664,40 @@ pub fn groupedAttentionProjectionBackward(
     for (grad_normalized_input, grad_q_input, grad_k_input, grad_v_input) |*dst, qg, kg, vg|
         dst.* += qg + kg + vg;
 }
+
+
+test "integrated GQA attention backward propagates value and output gradients" {
+    const input = [_]f32{ 1, 2, 3, 4 };
+    const q = [_]f32{ 0.1, 0.2, 0.3, 0.4 };
+    const k = [_]f32{ 0.2, 0.1 };
+    const v = [_]f32{ 1, 2 };
+    const attended = [_]f32{ 1, 2, 1, 2 };
+    const output_weights = [_]f32{
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+    };
+    const query_weights = output_weights;
+    const key_weights = [_]f32{ 1, 0, 0, 0, 0, 1, 0, 0 };
+    const value_weights = key_weights;
+    const dy = [_]f32{ 1, 1, 1, 1 };
+    var dx = [_]f32{ 0, 0, 0, 0 };
+    var dout = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var dq_weights = [_]f32{0} ** 16;
+    var dk_weights = [_]f32{0} ** 8;
+    var dv_weights = [_]f32{0} ** 8;
+
+    try groupedAttentionProjectionBackward(
+        std.testing.allocator,
+        &input, &q, &k, &v, &attended,
+        &output_weights, &query_weights, &key_weights, &value_weights,
+        &dy, 1, 4, 2, 1, 2, 10_000,
+        &dx, &dout, &dq_weights, &dk_weights, &dv_weights,
+    );
+    for (dx) |value| try std.testing.expect(std.math.isFinite(value));
+    for (dout) |value| try std.testing.expect(std.math.isFinite(value));
+    for (dv_weights) |value| try std.testing.expect(std.math.isFinite(value));
+    try std.testing.expect(!std.mem.allEqual(f32, &dout, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dv_weights, 0));
+}
