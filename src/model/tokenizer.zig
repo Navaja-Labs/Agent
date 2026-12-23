@@ -79,7 +79,7 @@ pub const Tokenizer = struct {
 
     /// Decodes byte tokens and recursively expands BPE merge tokens.
     pub fn decode(self: Tokenizer, ids: []const u32) ![]u8 {
-        var output = std.ArrayList(u8){};
+        var output: std.ArrayList(u8) = .empty;
         errdefer output.deinit(self.allocator);
         for (ids) |id| try self.appendToken(&output, id, 0);
         return output.toOwnedSlice(self.allocator);
