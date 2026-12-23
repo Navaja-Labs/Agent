@@ -23,11 +23,11 @@ pub fn generate(
 
     const initial = try tokenizer.encode(prompt, true, false);
     defer allocator.free(initial);
-    if (initial.len == 0 or initial.len > model.config.context_length)
+    if (initial.len == 0 or initial.len > @as(usize, model.config.context_length))
         return error.PromptExceedsContext;
 
     const requested = try std.math.add(usize, initial.len, options.max_new_tokens);
-    const capacity = @min(requested, model.config.context_length);
+    const capacity = @min(requested, @as(usize, model.config.context_length));
     const token_buffer = try allocator.alloc(u32, capacity);
     defer allocator.free(token_buffer);
     @memcpy(token_buffer[0..initial.len], initial);
