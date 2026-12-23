@@ -7,11 +7,14 @@ pub fn build(b: *std.Build) void {
     const security_tests = b.addTest(.{ .root_source_file = b.path("src/security/ed25519.zig"), .target = target, .optimize = optimize });
     const manifest_tests = b.addTest(.{ .root_source_file = b.path("src/security/manifest.zig"), .target = target, .optimize = optimize });
     const smart_cache_tests = b.addTest(.{ .root_source_file = b.path("src/runtime/smart_cache.zig"), .target = target, .optimize = optimize });
+    const detection_tests = b.addTest(.{ .root_source_file = b.path("src/runtime/cache_detect.zig"), .target = target, .optimize = optimize });
     const run_security = b.addRunArtifact(security_tests);
     const run_manifest = b.addRunArtifact(manifest_tests);
     const run_smart_cache = b.addRunArtifact(smart_cache_tests);
-    const test_step = b.step("test", "Run NVB security, manifest, and SmartCache tests");
+    const run_detection = b.addRunArtifact(detection_tests);
+    const test_step = b.step("test", "Run NVB security, manifest, and runtime tests");
     test_step.dependOn(&run_security.step);
     test_step.dependOn(&run_manifest.step);
     test_step.dependOn(&run_smart_cache.step);
+    test_step.dependOn(&run_detection.step);
 }
