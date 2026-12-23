@@ -2,7 +2,7 @@
 //! This is the first trainable slice; it does not claim full Transformer
 //! backpropagation. Gradients cover the output projection and its input vector.
 const std = @import("std");
-const adamw_mod = @import("adamw.zig");
+const adamw_mod = @import("adamw");
 
 pub const Gradients = struct {
     allocator: std.mem.Allocator,
