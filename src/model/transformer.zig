@@ -105,6 +105,33 @@ pub const ForwardTape = struct {
     }
 };
 
+/// Recomputed intermediates for one decoder block. These tensors are
+/// sufficient to feed decoderLayerBackward without retaining all activations
+/// during the original forward pass.
+pub const LayerActivations = struct {
+    attention_norm_input: Matrix,
+    q_rope: Matrix,
+    k_rope: Matrix,
+    v: Matrix,
+    attended: Matrix,
+    ffn_residual_input: Matrix,
+    ffn_norm_input: Matrix,
+    gate_pre: Matrix,
+    up_pre: Matrix,
+
+    pub fn deinit(self: *LayerActivations) void {
+        self.attention_norm_input.deinit();
+        self.q_rope.deinit();
+        self.k_rope.deinit();
+        self.v.deinit();
+        self.attended.deinit();
+        self.ffn_residual_input.deinit();
+        self.ffn_norm_input.deinit();
+        self.gate_pre.deinit();
+        self.up_pre.deinit();
+    }
+};
+
 pub const Model = struct {
     allocator: std.mem.Allocator,
     config: ModelConfig,
@@ -288,6 +315,66 @@ pub const Model = struct {
             .layer_inputs = checkpoints,
             .initialized_inputs = checkpoint_count,
             .final_hidden = final_hidden,
+        };
+    }
+
+    /// Recomputes a block's local forward activations from its saved residual
+    /// input. This deliberately trades extra compute for lower tape memory.
+    pub fn recomputeLayerActivations(
+        self: *const Model,
+        layer_index: usize,
+        layer_input: Matrix,
+    ) !LayerActivations {
+        if (layer_index >= self.layers.len) return error.LayerIndexOutOfRange;
+        if (layer_input.rows == 0 or layer_input.cols != @as(usize, self.config.hidden_size))
+            return error.InvalidLayerInputShape;
+        const layer = self.layers[layer_index];
+
+        var attention_norm_input = try Matrix.init(self.allocator, layer_input.rows, layer_input.cols);
+        errdefer attention_norm_input.deinit();
+        try tensor.rmsNormRows(layer_input, layer.attention_norm, self.config.rms_norm_epsilon, &attention_norm_input);
+
+        var q_rope = try layer.query.apply(attention_norm_input, self.tile);
+        errdefer q_rope.deinit();
+        var k_rope = try layer.key.apply(attention_norm_input, self.tile);
+        errdefer k_rope.deinit();
+        var v = try layer.value.apply(attention_norm_input, self.tile);
+        errdefer v.deinit();
+        try tensor.applyRope(&q_rope, self.config.attention_heads, 0, self.config.rope_theta);
+        try tensor.applyRope(&k_rope, self.config.key_value_heads, 0, self.config.rope_theta);
+
+        var attended = try causalAttention(
+            self.allocator, q_rope, k_rope, v,
+            self.config.attention_heads, self.config.key_value_heads,
+        );
+        errdefer attended.deinit();
+        var projected = try layer.attention_output.apply(attended, self.tile);
+        defer projected.deinit();
+
+        var ffn_residual_input = try Matrix.init(self.allocator, layer_input.rows, layer_input.cols);
+        errdefer ffn_residual_input.deinit();
+        @memcpy(ffn_residual_input.data, layer_input.data);
+        try tensor.addInPlace(&ffn_residual_input, projected);
+
+        var ffn_norm_input = try Matrix.init(self.allocator, layer_input.rows, layer_input.cols);
+        errdefer ffn_norm_input.deinit();
+        try tensor.rmsNormRows(ffn_residual_input, layer.ffn_norm, self.config.rms_norm_epsilon, &ffn_norm_input);
+
+        var gate_pre = try layer.gate.apply(ffn_norm_input, self.tile);
+        errdefer gate_pre.deinit();
+        var up_pre = try layer.up.apply(ffn_norm_input, self.tile);
+        errdefer up_pre.deinit();
+
+        return .{
+            .attention_norm_input = attention_norm_input,
+            .q_rope = q_rope,
+            .k_rope = k_rope,
+            .v = v,
+            .attended = attended,
+            .ffn_residual_input = ffn_residual_input,
+            .ffn_norm_input = ffn_norm_input,
+            .gate_pre = gate_pre,
+            .up_pre = up_pre,
         };
     }
 
