@@ -1262,10 +1262,10 @@ test "RMSNorm chain rule matches actual attention and SwiGLU upstream gradients"
 
     // Diagnostic A: actual attention projection backward -> attention RMSNorm.
     var attention_norm_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
-    var attention_output_gradient = [_]f32{0} ** 16;
-    var query_gradient = [_]f32{0} ** 16;
-    var key_gradient = [_]f32{0} ** 8;
-    var value_gradient = [_]f32{0} ** 8;
+    var attention_output_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var query_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var key_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var value_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
     try backward.groupedAttentionProjectionBackward(
         std.testing.allocator,
         activations.attention_norm_input.data,
@@ -1299,9 +1299,9 @@ test "RMSNorm chain rule matches actual attention and SwiGLU upstream gradients"
 
     // Diagnostic B: actual SwiGLU MLP backward -> FFN RMSNorm.
     var ffn_norm_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
-    var gate_gradient = [_]f32{0} ** 16;
-    var up_gradient = [_]f32{0} ** 16;
-    var down_gradient = [_]f32{0} ** 16;
+    var gate_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var up_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var down_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     try backward.swigluMlpBackward(
         std.testing.allocator,
         activations.ffn_norm_input.data,
