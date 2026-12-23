@@ -2,8 +2,8 @@
 //! V1 recomputes the full prompt at each step. A KV cache is a later runtime
 //! optimization; correctness and bounded context are implemented here.
 const std = @import("std");
-const transformer = @import("../model/transformer.zig");
-const tokenizer_mod = @import("../model/tokenizer.zig");
+const transformer = @import("transformer");
+const tokenizer_mod = @import("tokenizer");
 
 pub const GenerationConfig = struct {
     max_new_tokens: usize = 128,
