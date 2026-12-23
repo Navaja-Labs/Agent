@@ -66,7 +66,7 @@ pub const Tensor = struct {
     pub fn multiplyElementwise(a: *const Tensor, b: *const Tensor) !Tensor {
         if (!std.mem.eql(usize, a.shape, b.shape)) return TensorError.ShapeMismatch;
 
-        var result = try Tensor.init(a.allocator, a.shape);
+        const result = try Tensor.init(a.allocator, a.shape);
         for (result.data, 0..) |*value, i| {
             value.* = a.data[i] * b.data[i];
         }
