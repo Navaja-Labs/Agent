@@ -151,3 +151,59 @@ test "objective rejects invalid targets, shapes, and non-finite values" {
     const bad = [_]f32{ std.math.nan(f32), 0 };
     try std.testing.expectError(error.NonFiniteTrainingValue, compute(std.testing.allocator, &bad, 1, &hidden, 0));
 }
+
+/// One optimizer step over a small batch of final hidden states and next-token
+/// targets. Gradients are averaged before AdamW. This trains only the output
+/// matrix; upstream Transformer activations are treated as supplied constants.
+pub fn trainOutputBatch(
+    allocator: std.mem.Allocator,
+    weights: []f32,
+    vocabulary_size: usize,
+    hidden_size: usize,
+    hidden_batch: []const f32,
+    targets: []const usize,
+    optimizer: *adamw_mod.AdamW,
+) !StepResult {
+    if (targets.len == 0 or hidden_size == 0 or
+        hidden_batch.len != targets.len * hidden_size)
+        return error.InvalidBatchShape;
+    const gradient_count = try std.math.mul(usize, vocabulary_size, hidden_size);
+    const accumulated = try allocator.alloc(f32, gradient_count);
+    defer allocator.free(accumulated);
+    @memset(accumulated, 0);
+    const one_hidden = try allocator.alloc(f32, hidden_size);
+    defer allocator.free(one_hidden);
+    var total_loss: f64 = 0;
+
+    for (targets, 0..) |target, sample| {
+        @memcpy(one_hidden, hidden_batch[sample * hidden_size ..][0..hidden_size]);
+        var gradients = try compute(allocator, weights, vocabulary_size, one_hidden, target);
+        defer gradients.deinit();
+        total_loss += gradients.loss;
+        for (accumulated, gradients.weight) |*dst, value| dst.* += value;
+    }
+    const inverse_batch = 1.0 / @as(f32, @floatFromInt(targets.len));
+    for (accumulated) |*value| value.* *= inverse_batch;
+    const norm = try optimizer.update(weights, accumulated);
+    return .{
+        .loss = @floatCast(total_loss / @as(f64, @floatFromInt(targets.len))),
+        .gradient_norm = norm,
+    };
+}
+
+test "small output batch averages loss and performs one optimizer update" {
+    var weights = [_]f32{ 0.2, 0.0, -0.2, 0.0, 0.0, 0.0 };
+    const hidden_batch = [_]f32{ 1, 0, 0, 1 };
+    const targets = [_]usize{ 1, 2 };
+    var optimizer = try adamw_mod.AdamW.init(std.testing.allocator, weights.len, .{
+        .learning_rate = 0.03,
+        .weight_decay = 0,
+        .max_gradient_norm = 0,
+    });
+    defer optimizer.deinit();
+    const result = try trainOutputBatch(
+        std.testing.allocator, &weights, 3, 2, &hidden_batch, &targets, &optimizer,
+    );
+    try std.testing.expect(std.math.isFinite(result.loss));
+    try std.testing.expectEqual(@as(u64, 1), optimizer.step_count);
+}
