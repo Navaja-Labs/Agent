@@ -1188,3 +1188,144 @@ test "decoder backward composition matches FFN then attention branch outputs" {
     for (grad_combined, grad_after_attention) |combined, sequential|
         try std.testing.expectApproxEqAbs(sequential, combined, 0.000001);
 }
+
+
+/// Finite-difference check for the RMSNorm input Jacobian using upstream
+/// gradients produced by the real attention and SwiGLU projection backward
+/// passes. This separates RMSNorm's chain rule from the projection kernels.
+fn checkRmsNormInputGradientForTest(
+    residual_values: []const f32,
+    scale: []const f32,
+    upstream: []const f32,
+    rows: usize,
+    hidden: usize,
+    epsilon: f32,
+    analytical: []const f32,
+) !void {
+    if (residual_values.len != rows * hidden or upstream.len != residual_values.len or
+        analytical.len != residual_values.len or scale.len != hidden)
+        return error.ShapeMismatch;
+
+    const step: f32 = 0.01;
+    for (residual_values, 0..) |_, index| {
+        var plus_values = try std.testing.allocator.dupe(f32, residual_values);
+        defer std.testing.allocator.free(plus_values);
+        var minus_values = try std.testing.allocator.dupe(f32, residual_values);
+        defer std.testing.allocator.free(minus_values);
+        plus_values[index] += step;
+        minus_values[index] -= step;
+
+        var plus_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+        defer plus_input.deinit();
+        @memcpy(plus_input.data, plus_values);
+        var minus_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+        defer minus_input.deinit();
+        @memcpy(minus_input.data, minus_values);
+        var plus_norm = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+        defer plus_norm.deinit();
+        var minus_norm = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+        defer minus_norm.deinit();
+        try tensor.rmsNormRows(plus_input, scale, epsilon, &plus_norm);
+        try tensor.rmsNormRows(minus_input, scale, epsilon, &minus_norm);
+
+        var plus_loss: f64 = 0;
+        var minus_loss: f64 = 0;
+        for (plus_norm.data, upstream) |value, gradient|
+            plus_loss += @as(f64, value) * gradient;
+        for (minus_norm.data, upstream) |value, gradient|
+            minus_loss += @as(f64, value) * gradient;
+        const numerical = (plus_loss - minus_loss) / (2.0 * @as(f64, step));
+        const expected = @as(f64, analytical[index]);
+        std.debug.print(
+            "RMSNorm diagnostic index={d}: analytical={d:.9}, numerical={d:.9}\\n",
+            .{ index, expected, numerical },
+        );
+        try std.testing.expectApproxEqAbs(expected, numerical, 0.003);
+    }
+}
+
+test "RMSNorm chain rule matches actual attention and SwiGLU upstream gradients" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+    const layer = model.layers[0];
+
+    // Diagnostic A: actual attention projection backward -> attention RMSNorm.
+    var attention_norm_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var attention_output_gradient = [_]f32{0} ** 16;
+    var query_gradient = [_]f32{0} ** 16;
+    var key_gradient = [_]f32{0} ** 8;
+    var value_gradient = [_]f32{0} ** 8;
+    try backward.groupedAttentionProjectionBackward(
+        std.testing.allocator,
+        activations.attention_norm_input.data,
+        activations.q_rope.data,
+        activations.k_rope.data,
+        activations.v.data,
+        activations.attended.data,
+        layer.attention_output.weight.data,
+        layer.query.weight.data,
+        layer.key.weight.data,
+        layer.value.weight.data,
+        &upstream,
+        2, 4, 2, 1, 2, config.rope_theta,
+        &attention_norm_gradient,
+        &attention_output_gradient,
+        &query_gradient,
+        &key_gradient,
+        &value_gradient,
+    );
+    var attention_input_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var attention_scale_gradient = [_]f32{ 0, 0, 0, 0 };
+    try backward.rmsNormRowsBackward(
+        tape.layer_inputs[0].data, layer.attention_norm, &attention_norm_gradient,
+        2, 4, config.rms_norm_epsilon,
+        &attention_input_gradient, &attention_scale_gradient,
+    );
+    try checkRmsNormInputGradientForTest(
+        tape.layer_inputs[0].data, layer.attention_norm, &attention_norm_gradient,
+        2, 4, config.rms_norm_epsilon, &attention_input_gradient,
+    );
+
+    // Diagnostic B: actual SwiGLU MLP backward -> FFN RMSNorm.
+    var ffn_norm_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var gate_gradient = [_]f32{0} ** 16;
+    var up_gradient = [_]f32{0} ** 16;
+    var down_gradient = [_]f32{0} ** 16;
+    try backward.swigluMlpBackward(
+        std.testing.allocator,
+        activations.ffn_norm_input.data,
+        activations.gate_pre.data,
+        activations.up_pre.data,
+        layer.down.weight.data,
+        layer.gate.weight.data,
+        layer.up.weight.data,
+        &upstream,
+        2, 4, 4,
+        &ffn_norm_gradient,
+        &gate_gradient,
+        &up_gradient,
+        &down_gradient,
+    );
+    var ffn_input_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var ffn_scale_gradient = [_]f32{ 0, 0, 0, 0 };
+    try backward.rmsNormRowsBackward(
+        activations.ffn_residual_input.data, layer.ffn_norm, &ffn_norm_gradient,
+        2, 4, config.rms_norm_epsilon,
+        &ffn_input_gradient, &ffn_scale_gradient,
+    );
+    try checkRmsNormInputGradientForTest(
+        activations.ffn_residual_input.data, layer.ffn_norm, &ffn_norm_gradient,
+        2, 4, config.rms_norm_epsilon, &ffn_input_gradient,
+    );
+}
