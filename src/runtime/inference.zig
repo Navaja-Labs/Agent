@@ -32,7 +32,7 @@ pub fn generate(
     defer allocator.free(token_buffer);
     @memcpy(token_buffer[0..initial.len], initial);
     var token_count = initial.len;
-    var rng = options.seed;
+    var rng = if (options.seed == 0) @as(u64, 0x4e564247454e5631) else options.seed;
 
     var step: usize = 0;
     while (step < options.max_new_tokens and token_count < capacity) : (step += 1) {
@@ -48,6 +48,9 @@ pub fn generate(
 
 fn sample(logits: []const f32, temperature: f32, state: *u64) !u32 {
     if (logits.len == 0) return error.EmptyLogits;
+    for (logits) |value| {
+        if (!std.math.isFinite(value)) return error.InvalidLogit;
+    }
     if (temperature == 0) {
         var best: usize = 0;
         for (logits[1..], 1..) |value, index| {
@@ -73,6 +76,12 @@ fn sample(logits: []const f32, temperature: f32, state: *u64) !u32 {
         if (target < cumulative) return @intCast(index);
     }
     return @intCast(logits.len - 1);
+}
+
+test "sampler rejects non-finite logits" {
+    var seed: u64 = 1;
+    try std.testing.expectError(error.InvalidLogit, sample(&[_]f32{ 0, std.math.nan(f32) }, 0, &seed));
+    try std.testing.expectError(error.InvalidLogit, sample(&[_]f32{ 0, std.math.inf(f32) }, 0.7, &seed));
 }
 
 test "greedy sampler selects the largest logit" {
