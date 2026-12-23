@@ -123,6 +123,21 @@ pub fn build(b: *std.Build) void {
     });
     const objective_tests = b.addTest(.{ .root_module = objective_module });
 
+    const causal_lm_module = b.createModule(.{
+        .root_source_file = b.path("src/training/causal_lm.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const adamw_module = b.createModule(.{
+        .root_source_file = b.path("src/training/adamw.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    causal_lm_module.addImport("transformer", transformer_module);
+    causal_lm_module.addImport("objective", objective_module);
+    causal_lm_module.addImport("adamw", adamw_module);
+    const causal_lm_tests = b.addTest(.{ .root_module = causal_lm_module });
+
     const optimizer_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/training/adamw.zig"),
@@ -142,6 +157,7 @@ pub fn build(b: *std.Build) void {
     const run_inference = b.addRunArtifact(inference_tests);
     const run_optimizer = b.addRunArtifact(optimizer_tests);
     const run_objective = b.addRunArtifact(objective_tests);
+    const run_causal_lm = b.addRunArtifact(causal_lm_tests);
     const run_memory_plan = b.addRunArtifact(memory_plan_tests);
     const run_backward = b.addRunArtifact(backward_tests);
 
@@ -157,6 +173,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_inference.step);
     test_step.dependOn(&run_optimizer.step);
     test_step.dependOn(&run_objective.step);
+    test_step.dependOn(&run_causal_lm.step);
     test_step.dependOn(&run_backward.step);
     test_step.dependOn(&run_memory_plan.step);
 }
