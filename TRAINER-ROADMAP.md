@@ -15,11 +15,13 @@ frameworks externos.
 
 ## Fase 1 — Núcleo numérico
 
-- [ ] Tipo Tensor con forma, strides y almacenamiento validado.
-- [ ] Operaciones básicas: suma, multiplicación elemento a elemento,
-      multiplicación matricial y reducción.
-- [ ] Gestión explícita de memoria y errores.
-- [ ] Pruebas de formas, límites y resultados numéricos.
+- [x] Tensor f32 con forma, almacenamiento contiguo y validación de tamaños.
+- [x] Suma, multiplicación elemento a elemento, multiplicación matricial
+      y reducción total.
+- [x] Gestión explícita de memoria y errores en el núcleo tensorial.
+- [x] Pruebas unitarias escritas para operaciones y errores.
+- [ ] Añadir strides y vistas sin copia.
+- [ ] Ejecutar y verificar las pruebas en Zig 0.13.0.
 - [ ] Diferenciación automática: grafo de operaciones y backward pass.
 - [ ] Comprobación de gradientes mediante diferencias finitas.
 
