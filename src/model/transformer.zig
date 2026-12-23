@@ -95,11 +95,15 @@ pub const ForwardTape = struct {
     allocator: std.mem.Allocator,
     layer_inputs: []Matrix,
     initialized_inputs: usize = 0,
+    /// Residual stream immediately before the model's final RMSNorm.
+    /// Backward uses this checkpoint to differentiate the final normalization.
+    final_norm_input: Matrix,
     final_hidden: Matrix,
 
     pub fn deinit(self: *ForwardTape) void {
         for (self.layer_inputs[0..self.initialized_inputs]) |*matrix| matrix.deinit();
         self.allocator.free(self.layer_inputs);
+        self.final_norm_input.deinit();
         self.final_hidden.deinit();
         self.initialized_inputs = 0;
     }
@@ -307,13 +311,18 @@ pub const Model = struct {
             try tensor.addInPlace(&hidden, ffn);
         }
 
+        var final_norm_input = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+        errdefer final_norm_input.deinit();
+        @memcpy(final_norm_input.data, hidden.data);
+
         var final_hidden = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
         errdefer final_hidden.deinit();
-        try tensor.rmsNormRows(hidden, self.final_norm, self.config.rms_norm_epsilon, &final_hidden);
+        try tensor.rmsNormRows(final_norm_input, self.final_norm, self.config.rms_norm_epsilon, &final_hidden);
         return .{
             .allocator = self.allocator,
             .layer_inputs = checkpoints,
             .initialized_inputs = checkpoint_count,
+            .final_norm_input = final_norm_input,
             .final_hidden = final_hidden,
         };
     }
@@ -596,6 +605,9 @@ test "forward training tape records every block input and final hidden states" {
     try std.testing.expectEqual(@as(usize, 2), tape.initialized_inputs);
     try std.testing.expectEqual(@as(usize, 3), tape.final_hidden.rows);
     try std.testing.expectEqual(@as(usize, 8), tape.final_hidden.cols);
+    try std.testing.expectEqual(@as(usize, 3), tape.final_norm_input.rows);
+    try std.testing.expectEqual(@as(usize, 8), tape.final_norm_input.cols);
+    for (tape.final_norm_input.data) |value| try std.testing.expect(std.math.isFinite(value));
     for (tape.final_hidden.data) |value| try std.testing.expect(std.math.isFinite(value));
     var reference = try model.forwardHidden(&[_]u32{ 1, 2, 3 });
     defer reference.deinit();
