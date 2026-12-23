@@ -139,7 +139,8 @@ fn verifySignature(manifest: []const u8, signature_bytes: []const u8) !void {
         allZero(&trusted_public_key)) return error.TrustedKeyNotConfigured;
     if (signature_bytes.len != Ed25519.Signature.encoded_length) return error.InvalidSignatureLength;
     const key = try Ed25519.PublicKey.fromBytes(trusted_public_key);
-    const sig_raw: [Ed25519.Signature.encoded_length]u8 = signature_bytes[0..].*;
+    var sig_raw: [Ed25519.Signature.encoded_length]u8 = undefined;
+    @memcpy(&sig_raw, signature_bytes);
     const sig = Ed25519.Signature.fromBytes(sig_raw);
     try sig.verify(manifest, key);
 }
