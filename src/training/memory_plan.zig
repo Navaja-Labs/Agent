@@ -2,7 +2,7 @@
 //! Estimates FP32 weights, gradients, AdamW first/second moments and saved
 //! activations. It performs no allocations and never probes or consumes RAM.
 const std = @import("std");
-const config_mod = @import("../model/config.zig");
+const config_mod = @import("config");
 
 pub const Plan = struct {
     parameter_count: u64,
