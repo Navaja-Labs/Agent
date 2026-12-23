@@ -5,7 +5,6 @@ pub const public_key_length = Ed25519.PublicKey.encoded_length;
 pub const signature_length = Ed25519.Signature.encoded_length;
 
 /// Verifica una firma Ed25519 sobre los bytes exactos del manifiesto.
-/// Los bytes de la clave pública deben proceder de la raíz de confianza del Launcher.
 pub fn verify(
     message: []const u8,
     signature_bytes: []const u8,
@@ -16,7 +15,6 @@ pub fn verify(
 
     const sig_raw: [signature_length]u8 = signature_bytes[0..signature_length].*;
     const key_raw: [public_key_length]u8 = public_key_bytes[0..public_key_length].*;
-
     const public_key = try Ed25519.PublicKey.fromBytes(key_raw);
     const signature = Ed25519.Signature.fromBytes(sig_raw);
     try signature.verify(message, public_key);
@@ -37,5 +35,9 @@ test "Ed25519 accepts authentic message and rejects altered message" {
 }
 
 test "Ed25519 rejects malformed lengths" {
-    try std.testing.expectError(error.InvalidSignatureLength, verify("x", "short", &([_]u8{0} ** 32)));
+    const short_key = [_]u8{0} ** 32;
+    try std.testing.expectError(
+        error.InvalidSignatureLength,
+        verify("x", "short", &short_key),
+    );
 }
