@@ -490,20 +490,45 @@ fn checkIsolatedDecoderBranchInputGradient(
         .grad_down_weights = &grad_down,
     });
 
-    const tolerance: f32 = 0.003;
-    // Input-gradient checks use a wider central-difference interval because
-    // the forward kernels accumulate in f32; this reduces subtraction noise.
-    const input_step: f32 = 0.01;
-    const embedding_row = model.embeddings.data[4..8];
-    for (embedding_row, 0..) |*parameter, column| {
-        const original = parameter.*;
-        parameter.* = original + input_step;
-        const plus = try decoderBlockLossForTest(model, tokens, upstream);
-        parameter.* = original - input_step;
-        const minus = try decoderBlockLossForTest(model, tokens, upstream);
-        parameter.* = original;
-        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, input_step));
-        try std.testing.expectApproxEqAbs(@as(f64, grad_input[column]), numerical, @as(f64, tolerance));
+    try checkDecoderInputGradients(
+        model, tokens, upstream, &grad_input, 0.01, 0.003,
+    );
+}
+
+/// Compares decoderLayerBackward input gradients against perturbations of
+/// each token embedding independently. This catches position-offset mistakes
+/// that a first-token-only check cannot distinguish.
+fn checkDecoderInputGradients(
+    model: *transformer_mod.Model,
+    tokens: []const u32,
+    upstream: []const f32,
+    grad_input: []const f32,
+    input_step: f32,
+    tolerance: f64,
+) !void {
+    const hidden_size: usize = model.config.hidden_size;
+    if (grad_input.len != tokens.len * hidden_size) return error.ShapeMismatch;
+
+    for (tokens, 0..) |token_id, position| {
+        const start = @as(usize, token_id) * hidden_size;
+        const embedding_row = model.embeddings.data[start ..][0..hidden_size];
+        for (embedding_row, 0..) |*parameter, column| {
+            const original = parameter.*;
+            const numerical = blk: {
+                defer parameter.* = original;
+                parameter.* = original + input_step;
+                const plus = try decoderBlockLossForTest(model, tokens, upstream);
+                parameter.* = original - input_step;
+                const minus = try decoderBlockLossForTest(model, tokens, upstream);
+                break :blk (plus - minus) / (2.0 * @as(f64, input_step));
+            };
+            const analytical = @as(f64, grad_input[position * hidden_size + column]);
+            std.debug.print(
+                "decoder input gradient position={d} column={d}: analytical={d:.9}, numerical={d:.9}\\n",
+                .{ position, column, analytical, numerical },
+            );
+            try std.testing.expectApproxEqAbs(analytical, numerical, tolerance);
+        }
     }
 }
 
@@ -640,24 +665,8 @@ test "finite-difference check validates full decoder block gradients end to end"
         try std.testing.expectApproxEqAbs(check.analytical[check.index], numerical, tolerance);
     }
 
-    // The first token embedding is the block input. Its gradient must match
-    // the input derivative returned by decoderLayerBackward.
-    // Use a wider interval for input gradients to suppress f32 forward-pass
-    // quantization in the subtraction of nearby objective values.
-    const input_step: f32 = 0.01;
-    const embedding_row = model.embeddings.data[4..8];
-    for (embedding_row, 0..) |*parameter, column| {
-        const original = parameter.*;
-        parameter.* = original + input_step;
-        const plus = try decoderBlockLossForTest(&model, &tokens, &upstream);
-        parameter.* = original - input_step;
-        const minus = try decoderBlockLossForTest(&model, &tokens, &upstream);
-        parameter.* = original;
-        const numerical: f64 = (plus - minus) / (2.0 * @as(f64, input_step));
-        try std.testing.expectApproxEqAbs(
-            @as(f64, grad_input[column]),
-            numerical,
-            @as(f64, tolerance),
-        );
-    }
+    // Validate each token position independently against the real forward pass.
+    try checkDecoderInputGradients(
+        &model, &tokens, &upstream, &grad_input, 0.01, @as(f64, tolerance),
+    );
 }
