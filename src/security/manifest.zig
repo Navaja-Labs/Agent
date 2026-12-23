@@ -9,7 +9,6 @@ pub const Manifest = struct {
 };
 
 const max_manifest_bytes = 1024 * 1024;
-const max_entries = 4096;
 
 pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Manifest {
     if (bytes.len == 0 or bytes.len > max_manifest_bytes) return error.InvalidManifestSize;
@@ -31,7 +30,7 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Manifest {
     var previous_path: ?[]const u8 = null;
     while (lines.next()) |line| {
         if (line.len == 0) continue;
-        if (entries.items.len >= max_entries) return error.TooManyEntries;
+        if (entries.items.len >= 2) return error.MultipleModelFiles;
         if (!std.mem.startsWith(u8, line, "file=")) return error.InvalidEntry;
         const body = line[5..];
         const tab = std.mem.indexOfScalar(u8, body, '\t') orelse return error.InvalidEntry;
@@ -39,6 +38,7 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Manifest {
         const path = body[tab + 1 ..];
         if (hash.len != 64 or !isLowerHex(hash)) return error.InvalidHash;
         if (!validRelativePath(path)) return error.InvalidPath;
+        if (!std.mem.endsWith(u8, path, ".gguf")) return error.ExpectedGgufFile;
         if (previous_path) |previous| {
             if (std.mem.order(u8, previous, path) != .lt) return error.EntriesNotStrictlySorted;
         }
@@ -94,7 +94,7 @@ fn validRelativePath(path: []const u8) bool {
     return true;
 }
 
-test "parses canonical manifest" {
+test "accepts exactly one GGUF model file" {
     const allocator = std.testing.allocator;
     const bytes = "NAVAJA-NVB-MANIFEST-V1\n" ++
         "package=nvb-nano-q4-1b\nversion=0.1.0\nplatform=linux-x86_64\n" ++
@@ -107,18 +107,24 @@ test "parses canonical manifest" {
 test "rejects traversal and absolute paths" {
     const allocator = std.testing.allocator;
     const prefix = "NAVAJA-NVB-MANIFEST-V1\npackage=nvb\nversion=1\nplatform=linux\n";
-    const traversal = prefix ++ "file=0000000000000000000000000000000000000000000000000000000000000000\t../evil\n";
+    const traversal = prefix ++ "file=0000000000000000000000000000000000000000000000000000000000000000\t../evil.gguf\n";
     try std.testing.expectError(error.InvalidPath, parse(allocator, traversal));
-    const absolute = prefix ++ "file=0000000000000000000000000000000000000000000000000000000000000000\t/etc/passwd\n";
+    const absolute = prefix ++ "file=0000000000000000000000000000000000000000000000000000000000000000\t/etc/passwd.gguf\n";
     try std.testing.expectError(error.InvalidPath, parse(allocator, absolute));
 }
-test "rejects unsorted entries and malformed hashes" {
+test "rejects non-GGUF and multiple model files" {
     const allocator = std.testing.allocator;
     const prefix = "NAVAJA-NVB-MANIFEST-V1\npackage=nvb\nversion=1\nplatform=linux\n";
-    const unsorted = prefix ++
-        "file=0000000000000000000000000000000000000000000000000000000000000000\tz.bin\n" ++
-        "file=0000000000000000000000000000000000000000000000000000000000000000\ta.bin\n";
-    try std.testing.expectError(error.EntriesNotStrictlySorted, parse(allocator, unsorted));
+    const non_gguf = prefix ++ "file=0000000000000000000000000000000000000000000000000000000000000000\tweights.bin\n";
+    try std.testing.expectError(error.ExpectedGgufFile, parse(allocator, non_gguf));
+    const multiple = prefix ++
+        "file=0000000000000000000000000000000000000000000000000000000000000000\ta.gguf\n" ++
+        "file=0000000000000000000000000000000000000000000000000000000000000000\tb.gguf\n";
+    try std.testing.expectError(error.MultipleModelFiles, parse(allocator, multiple));
+}
+test "rejects malformed hashes" {
+    const allocator = std.testing.allocator;
+    const prefix = "NAVAJA-NVB-MANIFEST-V1\npackage=nvb\nversion=1\nplatform=linux\n";
     const bad_hash = prefix ++ "file=XYZ\tmodel.gguf\n";
     try std.testing.expectError(error.InvalidHash, parse(allocator, bad_hash));
 }
