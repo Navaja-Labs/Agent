@@ -1437,7 +1437,8 @@ fn ropeLossForTest(
 test "finite-difference check validates RoPE input gradients" {
     const input = [_]f32{ 0.3, -0.7, 0.2, 0.9 };
     const upstream = [_]f32{ -0.4, 0.6, 0.8, -0.2 };
-    var analytical = input;
+    // ropeBackward transforms the upstream gradient, not the original input.
+    var analytical = upstream;
     try ropeBackward(&analytical, 1, 10_000, 3);
 
     const step: f32 = 0.001;
