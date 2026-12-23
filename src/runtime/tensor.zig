@@ -42,7 +42,7 @@ pub const Matrix = struct {
 /// conservative tiles; the CPU remains responsible for its actual caches.
 pub fn matmul(allocator: std.mem.Allocator, a: Matrix, b: Matrix, tile: usize) !Matrix {
     if (a.cols != b.rows) return error.ShapeMismatch;
-    var out = try Matrix.init(allocator, a.rows, b.cols);
+    const out = try Matrix.init(allocator, a.rows, b.cols);
     const block = @max(tile, 1);
     var ii: usize = 0;
     while (ii < a.rows) : (ii += block) {
@@ -73,7 +73,7 @@ pub fn matmul(allocator: std.mem.Allocator, a: Matrix, b: Matrix, tile: usize) !
 /// are stored as [output_features, input_features].
 pub fn matmulTransposedRight(allocator: std.mem.Allocator, a: Matrix, b: Matrix, tile: usize) !Matrix {
     if (a.cols != b.cols) return error.ShapeMismatch;
-    var out = try Matrix.init(allocator, a.rows, b.rows);
+    const out = try Matrix.init(allocator, a.rows, b.rows);
     const block = @max(tile, 1);
     var ii: usize = 0;
     while (ii < a.rows) : (ii += block) {
