@@ -33,13 +33,13 @@ fn readLineAlloc(a: std.mem.Allocator) ![]u8 {
     return try line.toOwnedSlice(a);
 }
 
-fn readFile(path: []const u8, limit: usize) ![]u8 {
+fn readFile(path: []const u8, limit: usize, open_error: anyerror) ![]u8 {
     const path_z = try allocator.alloc(u8, path.len + 1);
     defer allocator.free(path_z);
     @memcpy(path_z[0..path.len], path);
     path_z[path.len] = 0;
     const path_ptr: [*:0]const u8 = @ptrCast(path_z.ptr);
-    const file = fopen(path_ptr, "rb") orelse return error.FileOpenFailed;
+    const file = fopen(path_ptr, "rb") orelse return open_error;
     defer _ = fclose(file);
 
     if (fseek(file, 0, 2) != 0) return error.FileSeekFailed;
@@ -151,7 +151,7 @@ fn pathBasename(path: []const u8) []const u8 {
 }
 
 fn verifyModel(path: []const u8) !void {
-    const model = try readFile(path, max_model_size);
+    const model = try readFile(path, max_model_size, error.ModelFileOpenFailed);
     defer allocator.free(model);
     try verifyGguf(model);
 
@@ -160,9 +160,9 @@ fn verifyModel(path: []const u8) !void {
     const signature_path = try std.fmt.allocPrint(allocator, "{s}.sig", .{manifest_path});
     defer allocator.free(signature_path);
 
-    const manifest_bytes = try readFile(manifest_path, max_manifest_size);
+    const manifest_bytes = try readFile(manifest_path, max_manifest_size, error.ManifestNotFound);
     defer allocator.free(manifest_bytes);
-    const signature = try readFile(signature_path, Ed25519.Signature.encoded_length);
+    const signature = try readFile(signature_path, Ed25519.Signature.encoded_length, error.SignatureNotFound);
     defer allocator.free(signature);
 
     const manifest = try parseManifest(manifest_bytes);
