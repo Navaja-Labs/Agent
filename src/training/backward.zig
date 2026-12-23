@@ -1,0 +1,235 @@
+//! Backward kernels for NVB Transformer V1.
+//! These are allocation-free primitive derivatives (except causal attention's
+//! scratch buffers). They are building blocks, not yet a complete model tape.
+const std = @import("std");
+
+pub fn rmsNormBackward(
+    input: []const f32,
+    scale: []const f32,
+    grad_output: []const f32,
+    epsilon: f32,
+    grad_input: []f32,
+    grad_scale: []f32,
+) !void {
+    if (input.len == 0 or input.len != scale.len or input.len != grad_output.len or
+        input.len != grad_input.len or input.len != grad_scale.len)
+        return error.ShapeMismatch;
+    if (!(epsilon > 0) or !std.math.isFinite(epsilon)) return error.InvalidEpsilon;
+
+    var square_sum: f64 = 0;
+    for (input) |x| square_sum += @as(f64, x) * x;
+    const count: f64 = @floatFromInt(input.len);
+    const inverse = 1.0 / @sqrt(square_sum / count + epsilon);
+    var projection: f64 = 0;
+    for (input, scale, grad_output) |x, gamma, dy| {
+        if (!std.math.isFinite(x) or !std.math.isFinite(gamma) or !std.math.isFinite(dy))
+            return error.NonFiniteTrainingValue;
+        projection += @as(f64, dy) * gamma * x;
+    }
+    const correction = inverse * inverse * inverse * projection / count;
+    for (input, scale, grad_output, grad_input, grad_scale) |x, gamma, dy, *dx, *dgamma| {
+        dx.* = @floatCast(inverse * gamma * dy - @as(f64, x) * correction);
+        dgamma.* += dy * x * @as(f32, @floatCast(inverse));
+    }
+}
+
+pub fn siluBackward(input: f32, grad_output: f32) f32 {
+    const sigmoid = 1.0 / (1.0 + @exp(-input));
+    return grad_output * sigmoid * (1.0 + input * (1.0 - sigmoid));
+}
+
+/// Backward for y = SiLU(gate) * up, elementwise.
+pub fn swigluBackward(gate: []const f32, up: []const f32, grad_output: []const f32, grad_gate: []f32, grad_up: []f32) !void {
+    if (gate.len == 0 or gate.len != up.len or gate.len != grad_output.len or
+        gate.len != grad_gate.len or gate.len != grad_up.len)
+        return error.ShapeMismatch;
+    for (gate, up, grad_output, grad_gate, grad_up) |g, u, dy, *dg, *du| {
+        if (!std.math.isFinite(g) or !std.math.isFinite(u) or !std.math.isFinite(dy))
+            return error.NonFiniteTrainingValue;
+        const sigmoid = 1.0 / (1.0 + @exp(-g));
+        const silu = g * sigmoid;
+        dg.* = dy * u * sigmoid * (1.0 + g * (1.0 - sigmoid));
+        du.* = dy * silu;
+    }
+}
+
+/// Residual y = x + branch. Both paths receive the upstream gradient.
+pub fn residualBackward(grad_output: []const f32, grad_input: []f32, grad_branch: []f32) !void {
+    if (grad_output.len == 0 or grad_output.len != grad_input.len or grad_output.len != grad_branch.len)
+        return error.ShapeMismatch;
+    for (grad_output, grad_input, grad_branch) |dy, *dx, *db| {
+        dx.* += dy;
+        db.* += dy;
+    }
+}
+
+/// Applies the transpose of the RoPE rotation to an already transformed gradient.
+pub fn ropeBackward(grad: []f32, heads: usize, theta: f32, position_offset: usize) !void {
+    if (heads == 0 or grad.len == 0 or grad.len % heads != 0 or !(theta > 0))
+        return error.InvalidRopeShape;
+    const head_dim = grad.len / heads;
+    if (head_dim % 2 != 0) return error.InvalidRopeShape;
+    for (0..heads) |head| {
+        const base = head * head_dim;
+        var pair: usize = 0;
+        while (pair < head_dim / 2) : (pair += 1) {
+            const exponent = @as(f32, @floatFromInt(2 * pair)) / @as(f32, @floatFromInt(head_dim));
+            const frequency = 1.0 / @exp(@log(theta) * exponent);
+            const angle = @as(f32, @floatFromInt(position_offset)) * frequency;
+            const cosine = @cos(angle);
+            const sine = @sin(angle);
+            const gx = grad[base + 2 * pair];
+            const gy = grad[base + 2 * pair + 1];
+            grad[base + 2 * pair] = gx * cosine + gy * sine;
+            grad[base + 2 * pair + 1] = -gx * sine + gy * cosine;
+        }
+    }
+}
+
+/// Accumulates token-row gradients into a shared [vocabulary, hidden] embedding.
+pub fn embeddingBackward(
+    token_ids: []const u32,
+    grad_hidden: []const f32,
+    hidden_size: usize,
+    vocabulary_size: usize,
+    grad_embeddings: []f32,
+) !void {
+    if (hidden_size == 0 or token_ids.len == 0 or
+        grad_hidden.len != token_ids.len * hidden_size or
+        grad_embeddings.len != vocabulary_size * hidden_size)
+        return error.ShapeMismatch;
+    for (token_ids, 0..) |id, position| {
+        if (id >= vocabulary_size) return error.TokenOutOfRange;
+        const dst = grad_embeddings[@as(usize, id) * hidden_size ..][0..hidden_size];
+        const src = grad_hidden[position * hidden_size ..][0..hidden_size];
+        for (dst, src) |*d, s| d.* += s;
+    }
+}
+
+/// Single-head causal scaled-dot-product attention backward.
+/// q, k, v and grad_output are row-major [sequence, head_dimension].
+/// Gradient buffers are zeroed by the caller and receive accumulated gradients.
+pub fn causalAttentionBackward(
+    allocator: std.mem.Allocator,
+    q: []const f32,
+    k: []const f32,
+    v: []const f32,
+    sequence: usize,
+    head_dim: usize,
+    grad_output: []const f32,
+    grad_q: []f32,
+    grad_k: []f32,
+    grad_v: []f32,
+) !void {
+    const elements = try std.math.mul(usize, sequence, head_dim);
+    if (sequence == 0 or head_dim == 0 or q.len != elements or k.len != elements or
+        v.len != elements or grad_output.len != elements or grad_q.len != elements or
+        grad_k.len != elements or grad_v.len != elements)
+        return error.ShapeMismatch;
+
+    const probabilities = try allocator.alloc(f32, sequence);
+    defer allocator.free(probabilities);
+    const grad_probabilities = try allocator.alloc(f32, sequence);
+    defer allocator.free(grad_probabilities);
+    const scale = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
+
+    for (0..sequence) |position| {
+        const qrow = q[position * head_dim ..][0..head_dim];
+        const dy = grad_output[position * head_dim ..][0..head_dim];
+        var maximum: f32 = -std.math.inf(f32);
+        for (0..position + 1) |key_pos| {
+            const krow = k[key_pos * head_dim ..][0..head_dim];
+            var dot: f32 = 0;
+            for (qrow, krow) |a, b| dot += a * b;
+            probabilities[key_pos] = dot * scale;
+            maximum = @max(maximum, probabilities[key_pos]);
+        }
+        var sum: f64 = 0;
+        for (probabilities[0 .. position + 1]) |*score| {
+            score.* = @floatCast(@exp(@as(f64, score.* - maximum)));
+            sum += score.*;
+        }
+        for (probabilities[0 .. position + 1]) |*p| p.* = @floatCast(@as(f64, p.*) / sum);
+
+        var weighted_gradient: f64 = 0;
+        for (0..position + 1) |key_pos| {
+            const vrow = v[key_pos * head_dim ..][0..head_dim];
+            var dot: f64 = 0;
+            for (dy, vrow) |a, b| dot += @as(f64, a) * b;
+            grad_probabilities[key_pos] = @floatCast(dot);
+            weighted_gradient += @as(f64, probabilities[key_pos]) * dot;
+            const gv = grad_v[key_pos * head_dim ..][0..head_dim];
+            for (gv, dy) |*dst, upstream| dst.* += probabilities[key_pos] * upstream;
+        }
+        var gq = grad_q[position * head_dim ..][0..head_dim];
+        for (0..position + 1) |key_pos| {
+            const p = probabilities[key_pos];
+            const ds = p * (grad_probabilities[key_pos] - @as(f32, @floatCast(weighted_gradient)));
+            const krow = k[key_pos * head_dim ..][0..head_dim];
+            const gk = grad_k[key_pos * head_dim ..][0..head_dim];
+            for (0..head_dim) |d| {
+                gq[d] += ds * scale * krow[d];
+                gk[d] += ds * scale * qrow[d];
+            }
+        }
+    }
+}
+
+test "RMSNorm backward produces finite gradients" {
+    const x = [_]f32{ 3, 4 };
+    const gamma = [_]f32{ 1, 1 };
+    const dy = [_]f32{ 1, -1 };
+    var dx = [_]f32{ 0, 0 };
+    var dg = [_]f32{ 0, 0 };
+    try rmsNormBackward(&x, &gamma, &dy, 0.00001, &dx, &dg);
+    for (dx) |v| try std.testing.expect(std.math.isFinite(v));
+    try std.testing.expect(dg[0] > 0 and dg[1] < 0);
+}
+
+test "SwiGLU backward differentiates both branches" {
+    const gate = [_]f32{ 0.5, -0.5 };
+    const up = [_]f32{ 2, 3 };
+    const dy = [_]f32{ 1, 1 };
+    var dg = [_]f32{ 0, 0 };
+    var du = [_]f32{ 0, 0 };
+    try swigluBackward(&gate, &up, &dy, &dg, &du);
+    try std.testing.expect(dg[0] > 0 and du[0] > 0);
+    try std.testing.expect(du[1] < 0);
+}
+
+test "residual backward propagates gradient to both branches" {
+    const dy = [_]f32{ 2, -3 };
+    var dx = [_]f32{ 1, 1 };
+    var db = [_]f32{ 0, 0 };
+    try residualBackward(&dy, &dx, &db);
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 3, -2 }, &dx);
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 2, -3 }, &db);
+}
+
+test "RoPE backward is inverse rotation for one head" {
+    var grad = [_]f32{ 1, 2, 3, 4 };
+    const original = grad;
+    try ropeBackward(&grad, 1, 10_000, 0);
+    try std.testing.expectEqualSlices(f32, &original, &grad);
+}
+
+test "embedding backward accumulates repeated token ids" {
+    const ids = [_]u32{ 1, 1, 2 };
+    const upstream = [_]f32{ 1, 2, 3, 4, 5, 6 };
+    var gradients = [_]f32{ 0, 0, 0, 0, 0, 0 };
+    try embeddingBackward(&ids, &upstream, 2, 3, &gradients);
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 0, 0, 4, 6, 5, 6 }, &gradients);
+}
+
+test "causal attention backward keeps future keys isolated" {
+    const q = [_]f32{ 1, 0, 0, 1 };
+    const k = [_]f32{ 1, 0, 0, 1 };
+    const v = [_]f32{ 1, 2, 3, 4 };
+    const dy = [_]f32{ 1, 1, 1, 1 };
+    var dq = [_]f32{ 0, 0, 0, 0 };
+    var dk = [_]f32{ 0, 0, 0, 0 };
+    var dv = [_]f32{ 0, 0, 0, 0 };
+    try causalAttentionBackward(std.testing.allocator, &q, &k, &v, 2, 2, &dy, &dq, &dk, &dv);
+    try std.testing.expectEqual(@as(f32, 0), dk[3]);
+    try std.testing.expectEqual(@as(f32, 0), dv[0] - 1);
+}
