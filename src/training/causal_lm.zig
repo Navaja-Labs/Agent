@@ -1,16 +1,16 @@
 //! Integrated causal language-model training entry point.
-//! Current scope: tied output-embedding head only. Transformer block gradients
-//! are deliberately not claimed until the complete activation tape is present.
+//! Full training differentiates the tied vocabulary projection, final RMSNorm,
+//! every decoder block, and input embeddings before one global AdamW update.
 const std = @import("std");
 const transformer_mod = @import("transformer");
 const objective = @import("objective");
 const adamw_mod = @import("adamw");
+const backward = @import("backward");
 
 pub const StepResult = objective.StepResult;
 
-/// Trains the tied vocabulary matrix against every next-token target in a
-/// sequence. Uses checkpointed forward execution; this stage still updates
-/// only the shared embedding/output matrix, not the Transformer blocks.
+/// Legacy output-head-only step. Kept explicit for diagnostics and comparison;
+/// production training should use trainSequenceFull.
 pub fn trainSequenceOutputHead(
     allocator: std.mem.Allocator,
     model: *transformer_mod.Model,
@@ -29,7 +29,6 @@ pub fn trainSequenceOutputHead(
     var tape = try model.forwardTape(token_ids);
     defer tape.deinit();
     const hidden = tape.final_hidden;
-
     const sample_count = token_ids.len - 1;
     const hidden_count = try std.math.mul(usize, sample_count, hidden_size);
     const hidden_batch = hidden.data[0..hidden_count];
@@ -38,17 +37,205 @@ pub fn trainSequenceOutputHead(
     for (0..sample_count) |position| targets[position] = token_ids[position + 1];
 
     return objective.trainOutputBatch(
-        allocator,
-        model.embeddings.data,
-        vocab,
-        hidden_size,
-        hidden_batch,
-        targets,
-        optimizer,
+        allocator, model.embeddings.data, vocab, hidden_size,
+        hidden_batch, targets, optimizer,
     );
 }
 
-test "causal sequence trainer updates tied output embedding matrix" {
+/// Takes a contiguous slice from a flat gradient buffer and advances its cursor.
+fn take(buffer: []f32, offset: *usize, count: usize) []f32 {
+    const result = buffer[offset.* ..][0..count];
+    offset.* += count;
+    return result;
+}
+
+/// One full causal-LM training step over all next-token positions.
+/// The tied embedding/output matrix receives both output-projection gradients
+/// and gradients from the input token lookup. All model parameters are updated
+/// together by one AdamW step.
+pub fn trainSequenceFull(
+    allocator: std.mem.Allocator,
+    model: *transformer_mod.Model,
+    token_ids: []const u32,
+    optimizer: *adamw_mod.AdamW,
+) !StepResult {
+    if (token_ids.len < 2) return error.SequenceTooShort;
+    if (token_ids.len > @as(usize, model.config.context_length))
+        return error.InvalidSequenceLength;
+
+    const rows = token_ids.len;
+    const samples = rows - 1;
+    const hidden_size: usize = model.config.hidden_size;
+    const vocab: usize = model.config.vocab_size;
+    const intermediate: usize = model.config.intermediate_size;
+    const embedding_count = model.embeddings.data.len;
+    const parameter_count = try model.trainableParameterCount();
+    if (optimizer.first_moment.len != parameter_count or
+        optimizer.second_moment.len != parameter_count)
+        return error.OptimizerParameterCountMismatch;
+
+    var tape = try model.forwardTape(token_ids);
+    defer tape.deinit();
+
+    // Flat gradient order exactly mirrors Model.copyTrainableParameters:
+    // embeddings; each layer's norms and matrices; final RMSNorm scale.
+    const gradients = try allocator.alloc(f32, parameter_count);
+    defer allocator.free(gradients);
+    @memset(gradients, 0);
+    const embedding_gradient = gradients[0..embedding_count];
+
+    const hidden_elements = try std.math.mul(usize, rows, hidden_size);
+    const hidden_gradient = try allocator.alloc(f32, hidden_elements);
+    defer allocator.free(hidden_gradient);
+    @memset(hidden_gradient, 0);
+
+    var total_loss: f64 = 0;
+    for (0..samples) |position| {
+        const hidden_row = tape.final_hidden.data[position * hidden_size ..][0..hidden_size];
+        var sample = try objective.compute(
+            allocator,
+            model.embeddings.data,
+            vocab,
+            hidden_row,
+            token_ids[position + 1],
+        );
+        defer sample.deinit();
+        total_loss += sample.loss;
+        const inverse_samples = 1.0 / @as(f32, @floatFromInt(samples));
+        for (embedding_gradient, sample.weight) |*dst, value| dst.* += value * inverse_samples;
+        const hidden_row_gradient = hidden_gradient[position * hidden_size ..][0..hidden_size];
+        for (hidden_row_gradient, sample.hidden) |*dst, value| dst.* += value * inverse_samples;
+    }
+
+    // Backpropagate through the final RMSNorm into the last residual stream.
+    const grad_final_norm = gradients[parameter_count - model.final_norm.len ..];
+    var grad_current = try allocator.alloc(f32, hidden_elements);
+    defer allocator.free(grad_current);
+    var grad_next = try allocator.alloc(f32, hidden_elements);
+    defer allocator.free(grad_next);
+    @memset(grad_current, 0);
+    @memset(grad_next, 0);
+    try backward.rmsNormRowsBackward(
+        tape.final_norm_input.data,
+        model.final_norm,
+        hidden_gradient,
+        rows,
+        hidden_size,
+        model.config.rms_norm_epsilon,
+        grad_current,
+        grad_final_norm,
+    );
+
+    // Precompute each layer's gradient offset in the model's canonical layout.
+    const layer_offsets = try allocator.alloc(usize, model.layers.len);
+    defer allocator.free(layer_offsets);
+    var parameter_offset = embedding_count;
+    for (model.layers, 0..) |layer, index| {
+        layer_offsets[index] = parameter_offset;
+        parameter_offset += layer.attention_norm.len + layer.ffn_norm.len +
+            layer.query.weight.data.len + layer.key.weight.data.len +
+            layer.value.weight.data.len + layer.attention_output.weight.data.len +
+            layer.gate.weight.data.len + layer.up.weight.data.len +
+            layer.down.weight.data.len;
+    }
+    if (parameter_offset != parameter_count - model.final_norm.len)
+        return error.ModelParameterLayoutMismatch;
+
+    // Reverse traversal: every block receives dLoss/d(block output), and
+    // returns dLoss/d(block input) while accumulating its parameter gradients.
+    var layer_index = model.layers.len;
+    while (layer_index > 0) {
+        layer_index -= 1;
+        const layer = model.layers[layer_index];
+        var activations = try model.recomputeLayerActivations(
+            layer_index,
+            tape.layer_inputs[layer_index],
+        );
+        defer activations.deinit();
+
+        var cursor = layer_offsets[layer_index];
+        const grad_attention_norm = take(gradients, &cursor, layer.attention_norm.len);
+        const grad_ffn_norm = take(gradients, &cursor, layer.ffn_norm.len);
+        const grad_query = take(gradients, &cursor, layer.query.weight.data.len);
+        const grad_key = take(gradients, &cursor, layer.key.weight.data.len);
+        const grad_value = take(gradients, &cursor, layer.value.weight.data.len);
+        const grad_attention_output = take(gradients, &cursor, layer.attention_output.weight.data.len);
+        const grad_gate = take(gradients, &cursor, layer.gate.weight.data.len);
+        const grad_up = take(gradients, &cursor, layer.up.weight.data.len);
+        const grad_down = take(gradients, &cursor, layer.down.weight.data.len);
+
+        @memset(grad_next, 0);
+        try backward.decoderLayerBackward(allocator, .{
+            .rows = rows,
+            .hidden_size = hidden_size,
+            .intermediate_size = intermediate,
+            .query_heads = model.config.attention_heads,
+            .kv_heads = model.config.key_value_heads,
+            .head_dim = model.config.headDimension(),
+            .rope_theta = model.config.rope_theta,
+            .epsilon = model.config.rms_norm_epsilon,
+            .layer_input = tape.layer_inputs[layer_index].data,
+            .attention_norm_input = activations.attention_norm_input.data,
+            .attention_norm_scale = layer.attention_norm,
+            .q_rope = activations.q_rope.data,
+            .k_rope = activations.k_rope.data,
+            .v = activations.v.data,
+            .attended = activations.attended.data,
+            .attention_output_weights = layer.attention_output.weight.data,
+            .query_weights = layer.query.weight.data,
+            .key_weights = layer.key.weight.data,
+            .value_weights = layer.value.weight.data,
+            .ffn_residual_input = activations.ffn_residual_input.data,
+            .ffn_norm_input = activations.ffn_norm_input.data,
+            .ffn_norm_scale = layer.ffn_norm,
+            .gate_pre = activations.gate_pre.data,
+            .up_pre = activations.up_pre.data,
+            .down_weights = layer.down.weight.data,
+            .gate_weights = layer.gate.weight.data,
+            .up_weights = layer.up.weight.data,
+            .grad_output = grad_current,
+        }, .{
+            .grad_input = grad_next,
+            .grad_attention_norm_scale = grad_attention_norm,
+            .grad_attention_output_weights = grad_attention_output,
+            .grad_query_weights = grad_query,
+            .grad_key_weights = grad_key,
+            .grad_value_weights = grad_value,
+            .grad_ffn_norm_scale = grad_ffn_norm,
+            .grad_gate_weights = grad_gate,
+            .grad_up_weights = grad_up,
+            .grad_down_weights = grad_down,
+        });
+        const previous = grad_current;
+        grad_current = grad_next;
+        grad_next = previous;
+    }
+
+    // The residual stream starts as the token embedding lookup. Add its
+    // gradients to the same matrix already holding tied output-projection grads.
+    for (token_ids, 0..) |token_id, position| {
+        const token = @as(usize, token_id);
+        if (token >= vocab) return error.TokenOutOfRange;
+        const embedding_row = embedding_gradient[token * hidden_size ..][0..hidden_size];
+        const input_row_gradient = grad_current[position * hidden_size ..][0..hidden_size];
+        for (embedding_row, input_row_gradient) |*dst, value| dst.* += value;
+    }
+
+    // Stage parameters separately so a failed optimizer validation cannot
+    // partially mutate the model's live weights.
+    const parameters = try allocator.alloc(f32, parameter_count);
+    defer allocator.free(parameters);
+    try model.copyTrainableParameters(parameters);
+    const gradient_norm = try optimizer.update(parameters, gradients);
+    try model.loadTrainableParameters(parameters);
+
+    return .{
+        .loss = @floatCast(total_loss / @as(f64, @floatFromInt(samples))),
+        .gradient_norm = gradient_norm,
+    };
+}
+
+test "full causal trainer updates tied embeddings and decoder parameters" {
     const config = transformer_mod.ModelConfig{
         .vocab_size = 16,
         .hidden_size = 8,
@@ -60,21 +247,39 @@ test "causal sequence trainer updates tied output embedding matrix" {
     };
     var model = try transformer_mod.Model.init(std.testing.allocator, config, 77, 4);
     defer model.deinit();
-    var optimizer = try adamw_mod.AdamW.init(std.testing.allocator, model.embeddings.data.len, .{
-        .learning_rate = 0.01,
+    const parameter_count = try model.trainableParameterCount();
+    var optimizer = try adamw_mod.AdamW.init(std.testing.allocator, parameter_count, .{
+        .learning_rate = 0.001,
         .weight_decay = 0,
-        .max_gradient_norm = 0,
+        .max_gradient_norm = 1,
     });
     defer optimizer.deinit();
-    const before = try std.testing.allocator.dupe(f32, model.embeddings.data);
+
+    const before = try std.testing.allocator.alloc(f32, parameter_count);
     defer std.testing.allocator.free(before);
-    const result = try trainSequenceOutputHead(std.testing.allocator, &model, &[_]u32{ 1, 2, 3, 4 }, &optimizer);
+    try model.copyTrainableParameters(before);
+    const result = try trainSequenceFull(
+        std.testing.allocator,
+        &model,
+        &[_]u32{ 1, 2, 3, 4 },
+        &optimizer,
+    );
     try std.testing.expect(std.math.isFinite(result.loss));
+    try std.testing.expect(std.math.isFinite(result.gradient_norm));
     try std.testing.expectEqual(@as(u64, 1), optimizer.step_count);
-    try std.testing.expect(!std.mem.eql(f32, before, model.embeddings.data));
+
+    const after = try std.testing.allocator.alloc(f32, parameter_count);
+    defer std.testing.allocator.free(after);
+    try model.copyTrainableParameters(after);
+    try std.testing.expect(!std.mem.eql(f32, before, after));
+    try std.testing.expect(!std.mem.eql(
+        f32,
+        before[model.embeddings.data.len..],
+        after[model.embeddings.data.len..],
+    ));
 }
 
-test "causal sequence trainer rejects sequences without next-token pairs" {
+test "full causal trainer rejects sequences without next-token pairs" {
     const config = transformer_mod.ModelConfig{
         .vocab_size = 8,
         .hidden_size = 4,
@@ -86,10 +291,35 @@ test "causal sequence trainer rejects sequences without next-token pairs" {
     };
     var model = try transformer_mod.Model.init(std.testing.allocator, config, 9, 2);
     defer model.deinit();
-    var optimizer = try adamw_mod.AdamW.init(std.testing.allocator, model.embeddings.data.len, .{});
+    const count = try model.trainableParameterCount();
+    var optimizer = try adamw_mod.AdamW.init(std.testing.allocator, count, .{});
     defer optimizer.deinit();
     try std.testing.expectError(
         error.SequenceTooShort,
-        trainSequenceOutputHead(std.testing.allocator, &model, &[_]u32{ 1 }, &optimizer),
+        trainSequenceFull(std.testing.allocator, &model, &[_]u32{ 1 }, &optimizer),
+    );
+}
+
+test "full causal trainer rejects output-head-only optimizer state" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8,
+        .hidden_size = 4,
+        .intermediate_size = 8,
+        .layer_count = 1,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 9, 2);
+    defer model.deinit();
+    var optimizer = try adamw_mod.AdamW.init(
+        std.testing.allocator,
+        model.embeddings.data.len,
+        .{},
+    );
+    defer optimizer.deinit();
+    try std.testing.expectError(
+        error.OptimizerParameterCountMismatch,
+        trainSequenceFull(std.testing.allocator, &model, &[_]u32{ 1, 2 }, &optimizer),
     );
 }
