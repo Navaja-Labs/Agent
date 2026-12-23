@@ -69,7 +69,9 @@ fn parseManifest(bytes: []const u8) !Authorization {
     const model_line = lines.next() orelse return error.InvalidManifest;
     const arch_line = lines.next() orelse return error.InvalidManifest;
     const data_line = lines.next() orelse return error.InvalidManifest;
-    if (lines.next() != null) return error.InvalidManifest;
+    if (lines.next()) |trailing| {
+        if (trailing.len != 0 or lines.next() != null) return error.InvalidManifest;
+    }
 
     const model_id = valueAfter(model_line, "model=") orelse return error.InvalidModelId;
     if (!std.mem.startsWith(u8, model_id, "nvb-") or !validIdentifier(model_id))
@@ -86,6 +88,19 @@ fn parseManifest(bytes: []const u8) !Authorization {
     };
 }
 
+
+/// Punto de entrada recomendado: valida firma, identidad y hashes de ambos
+/// insumos en una sola operación antes de permitir el entrenamiento.
+pub fn verifyPackage(
+    manifest_bytes: []const u8,
+    signature_bytes: []const u8,
+    architecture_bytes: []const u8,
+    dataset_bytes: []const u8,
+) VerifyError!Authorization {
+    const authorization = try verify(manifest_bytes, signature_bytes);
+    try verifyTrainingInputs(authorization, architecture_bytes, dataset_bytes);
+    return authorization;
+}
 
 /// Comprueba que los archivos locales corresponden exactamente a los hashes
 /// incluidos en el manifiesto firmado. La carga por streaming se añadirá cuando
