@@ -8,6 +8,7 @@ extern "c" fn fseek(file: *CFile, offset: c_long, origin: c_int) c_int;
 extern "c" fn ftell(file: *CFile) c_long;
 extern "c" fn fread(ptr: [*]u8, size: usize, count: usize, file: *CFile) usize;
 extern "c" fn fclose(file: *CFile) c_int;
+extern "c" fn ferror(file: *CFile) c_int;
 
 const allocator = std.heap.page_allocator;
 const max_manifest_size = 1024 * 1024;
@@ -33,27 +34,49 @@ fn readLineAlloc(a: std.mem.Allocator) ![]u8 {
     return try line.toOwnedSlice(a);
 }
 
-fn readFile(path: []const u8, limit: usize, open_error: anyerror) ![]u8 {
+fn openFile(path: []const u8, open_error: anyerror) !*CFile {
     const path_z = try allocator.alloc(u8, path.len + 1);
     defer allocator.free(path_z);
     @memcpy(path_z[0..path.len], path);
     path_z[path.len] = 0;
     const path_ptr: [*:0]const u8 = @ptrCast(path_z.ptr);
-    const file = fopen(path_ptr, "rb") orelse return open_error;
+    return fopen(path_ptr, "rb") orelse open_error;
+}
+
+fn readGgufHeader(path: []const u8) !void {
+    const file = try openFile(path, error.ModelFileOpenFailed);
+    defer _ = fclose(file);
+    var header: [24]u8 = undefined;
+    if (fread(&header, 1, header.len, file) != header.len)
+        return error.GgufTooSmall;
+    try verifyGguf(&header);
+}
+
+fn verifyFileHash(path: []const u8, expected: []const u8) !void {
+    const file = try openFile(path, error.ModelFileOpenFailed);
     defer _ = fclose(file);
 
-    if (fseek(file, 0, 2) != 0) return error.FileSeekFailed;
-    const end = ftell(file);
-    if (end < 0) return error.FileSizeFailed;
-    const size: usize = @intCast(end);
-    if (size > limit) return error.FileTooLarge;
-    if (fseek(file, 0, 0) != 0) return error.FileSeekFailed;
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    var buffer: [64 * 1024]u8 = undefined;
+    var total: usize = 0;
 
-    const buffer = try allocator.alloc(u8, size);
-    errdefer allocator.free(buffer);
-    if (size != 0 and fread(buffer.ptr, 1, size, file) != size)
-        return error.FileReadFailed;
-    return buffer;
+    while (true) {
+        const amount = fread(&buffer, 1, buffer.len, file);
+        if (amount != 0) {
+            if (amount > max_model_size - total) return error.ModelTooLarge;
+            total += amount;
+            hasher.update(buffer[0..amount]);
+        }
+        if (amount < buffer.len) {
+            if (ferror(file) != 0) return error.FileReadFailed;
+            break;
+        }
+    }
+
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    const actual = std.fmt.bytesToHex(digest, .lower);
+    if (!std.mem.eql(u8, expected, &actual)) return error.ModelHashMismatch;
 }
 
 fn verifyGguf(bytes: []const u8) !void {
@@ -128,12 +151,6 @@ fn isLowerHex(s: []const u8) bool {
     for (s) |c| if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return false;
     return true;
 }
-fn verifyHash(expected: []const u8, data: []const u8) !void {
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
-    const actual = std.fmt.bytesToHex(digest, .lower);
-    if (!std.mem.eql(u8, expected, &actual)) return error.ModelHashMismatch;
-}
 fn verifySignature(manifest: []const u8, signature_bytes: []const u8) !void {
     if (trusted_public_key.len != Ed25519.PublicKey.encoded_length or
         allZero(&trusted_public_key)) return error.TrustedKeyNotConfigured;
@@ -151,9 +168,7 @@ fn pathBasename(path: []const u8) []const u8 {
 }
 
 fn verifyModel(path: []const u8) !void {
-    const model = try readFile(path, max_model_size, error.ModelFileOpenFailed);
-    defer allocator.free(model);
-    try verifyGguf(model);
+    try readGgufHeader(path);
 
     const manifest_path = try std.fmt.allocPrint(allocator, "{s}.nvb-manifest", .{path});
     defer allocator.free(manifest_path);
@@ -168,7 +183,7 @@ fn verifyModel(path: []const u8) !void {
     const manifest = try parseManifest(manifest_bytes);
     const basename = pathBasename(path);
     if (!std.mem.eql(u8, basename, manifest.model_name)) return error.ManifestModelNameMismatch;
-    try verifyHash(manifest.expected_hash, model);
+    try verifyFileHash(path, manifest.expected_hash);
     try verifySignature(manifest_bytes, signature);
     std.debug.print("\nModelo autentico: {s} v{s}\n", .{ manifest.package, manifest.version });
 }
