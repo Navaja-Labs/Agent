@@ -80,3 +80,20 @@ projection weight gradients, multi-layer activation storage/recomputation,
 full GQA head mapping, final sequence loss integration, and checkpointed
 end-to-end training remain unfinished. Do not use this branch to claim that
 NVB Nano can currently train end-to-end.
+
+
+### Training memory planning
+
+`src/training/memory_plan.zig` estimates the FP32 memory needed for model
+weights, full gradients, both AdamW moment arrays, and a conservative
+per-layer activation/backward workspace. It performs arithmetic only and
+allocates no model buffers. The estimator is included in `zig build test`.
+
+An 8 GiB zram device is compressed swap, not 8 GiB of additional physical RAM:
+using it for multi-gigabyte tensor working sets can become extremely slow and
+can still end in OOM. For the 1,026,897,920-parameter FP32 model, weights alone
+are over 4 GiB; gradients plus AdamW moments add another 12+ GiB before
+activations. Full FP32 training therefore must not be launched blindly on the
+current laptop. Use tiny configs for correctness tests until mixed precision,
+optimizer/gradient sharding or offload, activation checkpointing, and a
+budget-enforced training runner exist.
