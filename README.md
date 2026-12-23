@@ -19,6 +19,7 @@ La arquitectura V1 está definida en [ARCHITECTURE.md](ARCHITECTURE.md) y en `sr
 - **Tokenizer NVB V1:** fallback de bytes UTF-8 (IDs 0–255), BOS/EOS/UNK y aplicación de una tabla BPE ordenada. La tabla de merges debe ser suministrada localmente; todavía no hay un vocabulario BPE entrenado de 32,000 tokens.
 - **Transformer:** forward pass decoder-only con Q/K/V/O, atención causal, RoPE, RMSNorm, SwiGLU, residuales y embeddings de entrada/salida compartidos.
 - **Inferencia:** generación autoregresiva, greedy y muestreo por temperatura. Esta primera versión vuelve a calcular el contexto completo en cada token; todavía no implementa KV cache.
+- **Optimizador de entrenamiento:** AdamW local en Zig, con momentos por parámetro, corrección de sesgo, weight decay desacoplado, clipping de norma global y validación de valores no finitos. Se prueba con tensores pequeños; el backward pass del Transformer y el bucle completo de entrenamiento todavía están pendientes.
 - **SmartCache:** selección conservadora de tamaños de bloque; no reserva ni controla físicamente la caché de CPU.
 
 ## Estado real y límites
