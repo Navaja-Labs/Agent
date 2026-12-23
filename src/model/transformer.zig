@@ -394,6 +394,9 @@ test "forward training tape records every block input and final hidden states" {
     try std.testing.expectEqual(@as(usize, 3), tape.final_hidden.rows);
     try std.testing.expectEqual(@as(usize, 8), tape.final_hidden.cols);
     for (tape.final_hidden.data) |value| try std.testing.expect(std.math.isFinite(value));
+    var reference = try model.forwardHidden(&[_]u32{ 1, 2, 3 });
+    defer reference.deinit();
+    try std.testing.expectEqualSlices(f32, reference.data, tape.final_hidden.data);
 }
 
 test "causal attention rejects incompatible head layouts" {
