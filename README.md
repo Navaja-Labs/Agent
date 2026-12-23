@@ -13,30 +13,32 @@ La arquitectura V1 está definida en [ARCHITECTURE.md](ARCHITECTURE.md) y en `sr
 - Vocabulario objetivo de 32,000 y contexto inicial de 2,048.
 - Conteo calculado: **1,026,897,920 parámetros**.
 
-La arquitectura está especificada, pero todavía debe validarse ejecutando las pruebas con Zig 0.17.1. No existen pesos entrenados.
+## Componentes implementados
+
+- **Tensor FP32:** matrices row-major, asignación controlada, multiplicación matricial bloqueada, multiplicación por transpuesta, suma residual, RMSNorm, softmax, SiLU y RoPE.
+- **Tokenizer NVB V1:** fallback de bytes UTF-8 (IDs 0–255), BOS/EOS/UNK y aplicación de una tabla BPE ordenada. La tabla de merges debe ser suministrada localmente; todavía no hay un vocabulario BPE entrenado de 32,000 tokens.
+- **Transformer:** forward pass decoder-only con Q/K/V/O, atención causal, RoPE, RMSNorm, SwiGLU, residuales y embeddings de entrada/salida compartidos.
+- **Inferencia:** generación autoregresiva, greedy y muestreo por temperatura. Esta primera versión vuelve a calcular el contexto completo en cada token; todavía no implementa KV cache.
+- **SmartCache:** selección conservadora de tamaños de bloque; no reserva ni controla físicamente la caché de CPU.
+
+## Estado real y límites
+
+Los componentes se pueden probar con modelos pequeños sintéticos. La configuración NVB Nano 1B requiere varios GiB solo para pesos FP32 y **no se instancia automáticamente** al ejecutar la CLI. El repositorio todavía no contiene pesos entrenados ni un cargador de pesos GGUF, por lo que la CLI informa del estado pero no conversa todavía con NVB Nano 1B.
+
+El entrenamiento desde inicialización aleatoria queda fuera de esta etapa. No se importarán pesos de Qwen, Llama ni otros modelos.
 
 ## Formato oficial
 
 El formato de distribución es **GGUF**, con exactamente un modelo por archivo. No se desarrollará un contenedor propietario `.ia`. NVB Launcher verifica el manifiesto externo firmado y el SHA-256 antes de cargar el GGUF.
 
-## Estado real
-
-- Arquitectura V1: especificada; tests escritos, ejecución pendiente.
-- Tokenizer propio: pendiente.
-- Motor Transformer e inferencia Zig: pendiente.
-- Lector GGUF y cuantización Q4: pendiente.
-- Corpus y entrenamiento desde inicialización aleatoria: pendiente.
-- Pesos NVB Nano: todavía no existen.
-
-El objetivo es entrenar pesos originales de Navaja Labs. No se importarán pesos de Qwen, Llama ni otros modelos.
-
 ## Compilación y pruebas
 
-Requiere Zig 0.17.1 en el entorno de desarrollo actual:
+Requiere Zig 0.17.1 en el entorno de desarrollo actual y no necesita dependencias remotas:
 
 ```sh
 zig build
 zig build test
+zig build run
 ```
 
 La compatibilidad Windows/Linux y el presupuesto de memoria se considerarán confirmados únicamente después de pruebas reales.
