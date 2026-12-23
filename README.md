@@ -4,7 +4,7 @@
 
 NVB Trainer es el sistema de entrenamiento de Navaja Labs. Su objetivo final es entrenar nuestros propios modelos de lenguaje desde inicialización aleatoria, sin importar pesos de Qwen, Llama u otros modelos.
 
-## Estado actual
+## Seguridad de entrenamiento\n\nEl Trainer incluye un verificador Ed25519 para manifiestos de autorización NVB. La autorización liga el identificador del modelo, el hash de la arquitectura y el hash del dataset; los hashes locales se comprueban con SHA-256. La clave pública raíz debe estar fijada dentro del programa y será compartida con NVB Launcher. Como la clave oficial de Navaja Labs aún no se ha provisionado, el verificador falla cerrado con `TrustKeyNotConfigured`: no acepta firmas todavía. Consulta [TRAINING-AUTHORIZATION.md](TRAINING-AUTHORIZATION.md).\n\nLa demostración de regresión lineal no carga modelos ni datasets externos; no representa el pipeline real de entrenamiento de IA. El futuro pipeline Transformer deberá exigir esta autorización antes de entrenar o guardar checkpoints.\n\n## Estado actual
 
 La primera base ejecutable incluye:
 
@@ -17,7 +17,7 @@ Esta regresión lineal es una prueba del pipeline de aprendizaje, **no es todav�
 
 ## Compilar y ejecutar
 
-Requisito: Zig 0.13.0 instalado localmente.
+Requisito: Zig 0.17.1 instalado localmente (versión usada en la primera prueba local).
 
 ```sh
 zig build
@@ -25,7 +25,7 @@ zig build run
 zig build test
 ```
 
-El proyecto no declara paquetes externos ni dependencias remotas. Con Zig instalado y el repositorio disponible localmente, estos comandos no necesitan Internet. La compilación no puede ejecutarse en este entorno de edición, por lo que la compatibilidad con Zig 0.13.0 todavía debe verificarse en una máquina que tenga ese compilador.
+El proyecto no declara paquetes externos ni dependencias remotas. Con Zig instalado y el repositorio disponible localmente, estos comandos no necesitan Internet. La rama ya fue compilada y ejecutada localmente con Zig 0.17.1; las nuevas pruebas de autorización deben ejecutarse después de actualizar.
 
 ## Principios
 
