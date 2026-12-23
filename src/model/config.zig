@@ -36,7 +36,7 @@ pub const ModelConfig = struct {
         return self.hidden_size / self.attention_heads;
     }
 
-    pub fn validate(self: ModelConfig) ConfigError!void {
+    pub fn validate(self: ModelConfig) !void {
         if (self.vocab_size == 0 or self.hidden_size == 0 or
             self.intermediate_size == 0 or self.layer_count == 0 or
             self.attention_heads == 0 or self.key_value_heads == 0 or
@@ -58,7 +58,7 @@ pub const ModelConfig = struct {
     /// Counts trainable parameters for V1:
     /// bias-free Q/K/V/O, SwiGLU MLP, two RMSNorms per block,
     /// final RMSNorm, and optional tied token embeddings.
-    pub fn parameterCount(self: ModelConfig) (ConfigError || error{Overflow})!u64 {
+    pub fn parameterCount(self: ModelConfig) !u64 {
         try self.validate();
         const h: u64 = self.hidden_size;
         const vocab: u64 = self.vocab_size;
@@ -120,7 +120,7 @@ test "GQA parameter count accounts for reduced KV projections" {
     var config = nvb_nano_v1;
     config.key_value_heads = 4;
     try config.validate();
-    try std.testing.expect(config.parameterCount().? < nvb_nano_v1.parameterCount().?);
+    try std.testing.expect((try config.parameterCount()) < (try nvb_nano_v1.parameterCount()));
 }
 
 test "untied embeddings add a second vocabulary matrix" {
