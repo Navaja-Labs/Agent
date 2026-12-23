@@ -34,10 +34,10 @@ fn readFile(path: []const u8, limit: usize) ![]u8 {
 fn verifyGguf(bytes: []const u8) !void {
     if (bytes.len < 24) return error.GgufTooSmall;
     if (!std.mem.eql(u8, bytes[0..4], "GGUF")) return error.InvalidGgufMagic;
-    const version = std.mem.readInt(u32, bytes[4..8], .little);
+    const version = readU32Le(bytes[4..8]);
     if (version < 2 or version > 3) return error.UnsupportedGgufVersion;
-    const tensor_count = std.mem.readInt(u64, bytes[8..16], .little);
-    const metadata_count = std.mem.readInt(u64, bytes[16..24], .little);
+    const tensor_count = readU64Le(bytes[8..16]);
+    const metadata_count = readU64Le(bytes[16..24]);
     if (tensor_count > 1_000_000 or metadata_count > 1_000_000)
         return error.InvalidGgufHeader;
 }
@@ -72,10 +72,23 @@ fn parseManifest(bytes: []const u8) !VerifiedManifest {
     return .{ .package = package, .version = version, .expected_hash = hash, .model_name = model_name };
 }
 
+fn readU32Le(s: []const u8) u32 {
+    return @as(u32, s[0]) | (@as(u32, s[1]) << 8) | (@as(u32, s[2]) << 16) | (@as(u32, s[3]) << 24);
+}
+fn readU64Le(s: []const u8) u64 {
+    var value: u64 = 0;
+    for (s[0..8], 0..) |byte, index| value |= @as(u64, byte) << @intCast(index * 8);
+    return value;
+}
+fn allZero(s: []const u8) bool {
+    for (s) |byte| if (byte != 0) return false;
+    return true;
+}
+
 fn validIdentifier(s: []const u8) bool {
     if (s.len == 0) return false;
     for (s) |c| {
-        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '.') return false;
+        if (!((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')) and c != '-' and c != '_' and c != '.') return false;
     }
     return true;
 }
@@ -85,7 +98,7 @@ fn safeFilename(s: []const u8) bool {
     return true;
 }
 fn isLowerHex(s: []const u8) bool {
-    for (s) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
+    for (s) |c| if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return false;
     return true;
 }
 fn verifyHash(expected: []const u8, data: []const u8) !void {
@@ -96,7 +109,7 @@ fn verifyHash(expected: []const u8, data: []const u8) !void {
 }
 fn verifySignature(manifest: []const u8, signature_bytes: []const u8) !void {
     if (trusted_public_key.len != Ed25519.PublicKey.encoded_length or
-        std.mem.allEqual(u8, &trusted_public_key, 0)) return error.TrustedKeyNotConfigured;
+        allZero(&trusted_public_key)) return error.TrustedKeyNotConfigured;
     if (signature_bytes.len != Ed25519.Signature.encoded_length) return error.InvalidSignatureLength;
     const key = try Ed25519.PublicKey.fromBytes(trusted_public_key);
     const sig_raw: [Ed25519.Signature.encoded_length]u8 = signature_bytes[0..].*;
