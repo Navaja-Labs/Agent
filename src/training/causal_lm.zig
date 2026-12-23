@@ -499,38 +499,149 @@ fn checkIsolatedDecoderBranchInputGradient(
 /// Compares decoderLayerBackward input gradients against perturbations of
 /// each token embedding independently. This catches position-offset mistakes
 /// that a first-token-only check cannot distinguish.
+/// Evaluates one decoder block from an explicit residual-stream input.
+/// Unlike embedding perturbations, this changes exactly one layer-input scalar.
+fn decoderBlockLossForInputTest(
+    model: *const transformer_mod.Model,
+    input_values: []const f32,
+    rows: usize,
+    upstream: []const f32,
+) !f64 {
+    const hidden: usize = model.config.hidden_size;
+    if (input_values.len != rows * hidden or upstream.len != input_values.len or model.layers.len != 1)
+        return error.ShapeMismatch;
+
+    var layer_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+    defer layer_input.deinit();
+    @memcpy(layer_input.data, input_values);
+
+    var activations = try model.recomputeLayerActivations(0, layer_input);
+    defer activations.deinit();
+
+    const layer = model.layers[0];
+    var gate = try layer.gate.apply(activations.ffn_norm_input, model.tile);
+    defer gate.deinit();
+    var up = try layer.up.apply(activations.ffn_norm_input, model.tile);
+    defer up.deinit();
+    for (gate.data, up.data) |*g, u| g.* = tensor.silu(g.*) * u;
+    var ffn = try layer.down.apply(gate, model.tile);
+    defer ffn.deinit();
+
+    var loss: f64 = 0;
+    for (activations.ffn_residual_input.data, ffn.data, upstream) |residual, branch, gradient|
+        loss += (@as(f64, residual) + branch) * gradient;
+    return loss;
+}
+
 fn checkDecoderInputGradients(
     model: *transformer_mod.Model,
-    tokens: []const u32,
+    layer_input: []const f32,
+    rows: usize,
     upstream: []const f32,
     grad_input: []const f32,
     input_step: f32,
     tolerance: f64,
 ) !void {
     const hidden_size: usize = model.config.hidden_size;
-    if (grad_input.len != tokens.len * hidden_size) return error.ShapeMismatch;
+    if (grad_input.len != rows * hidden_size or layer_input.len != rows * hidden_size)
+        return error.ShapeMismatch;
 
-    for (tokens, 0..) |token_id, position| {
-        const start = @as(usize, token_id) * hidden_size;
-        const embedding_row = model.embeddings.data[start ..][0..hidden_size];
-        for (embedding_row, 0..) |*parameter, column| {
-            const original = parameter.*;
-            const numerical = blk: {
-                defer parameter.* = original;
-                parameter.* = original + input_step;
-                const plus = try decoderBlockLossForTest(model, tokens, upstream);
-                parameter.* = original - input_step;
-                const minus = try decoderBlockLossForTest(model, tokens, upstream);
-                break :blk (plus - minus) / (2.0 * @as(f64, input_step));
-            };
-            const analytical = @as(f64, grad_input[position * hidden_size + column]);
+    // Check every row independently: position 0 and position 1 are not
+    // interchangeable because causal attention has a directional dependency.
+    for (0..rows) |position| {
+        for (0..hidden_size) |column| {
+            const index = position * hidden_size + column;
+            const original = layer_input[index];
+            const plus_input = try std.testing.allocator.dupe(f32, layer_input);
+            defer std.testing.allocator.free(plus_input);
+            const minus_input = try std.testing.allocator.dupe(f32, layer_input);
+            defer std.testing.allocator.free(minus_input);
+            plus_input[index] = original + input_step;
+            minus_input[index] = original - input_step;
+
+            const plus = try decoderBlockLossForInputTest(model, plus_input, rows, upstream);
+            const minus = try decoderBlockLossForInputTest(model, minus_input, rows, upstream);
+            const numerical = (plus - minus) / (2.0 * @as(f64, input_step));
+            const analytical = @as(f64, grad_input[index]);
             std.debug.print(
-                "decoder input gradient position={d} column={d}: analytical={d:.9}, numerical={d:.9}\\n",
+                "decoder layer-input gradient position={d} column={d}: analytical={d:.9}, numerical={d:.9}\\n",
                 .{ position, column, analytical, numerical },
             );
             try std.testing.expectApproxEqAbs(analytical, numerical, tolerance);
         }
     }
+}
+
+test "recomputed decoder activations match the forward tape execution" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    const layer = model.layers[0];
+    var reference_norm = try tensor.Matrix.init(std.testing.allocator, 2, 4);
+    defer reference_norm.deinit();
+    try tensor.rmsNormRows(
+        tape.layer_inputs[0], layer.attention_norm, config.rms_norm_epsilon, &reference_norm,
+    );
+    try std.testing.expectEqualSlices(f32, reference_norm.data, activations.attention_norm_input.data);
+
+    var reference_q = try layer.query.apply(reference_norm, model.tile);
+    defer reference_q.deinit();
+    var reference_k = try layer.key.apply(reference_norm, model.tile);
+    defer reference_k.deinit();
+    var reference_v = try layer.value.apply(reference_norm, model.tile);
+    defer reference_v.deinit();
+    try tensor.applyRope(&reference_q, config.attention_heads, 0, config.rope_theta);
+    try tensor.applyRope(&reference_k, config.key_value_heads, 0, config.rope_theta);
+    try std.testing.expectEqualSlices(f32, reference_q.data, activations.q_rope.data);
+    try std.testing.expectEqualSlices(f32, reference_k.data, activations.k_rope.data);
+    try std.testing.expectEqualSlices(f32, reference_v.data, activations.v.data);
+
+    var reference_attended = try transformer_mod.causalAttention(
+        std.testing.allocator, reference_q, reference_k, reference_v,
+        config.attention_heads, config.key_value_heads,
+    );
+    defer reference_attended.deinit();
+    try std.testing.expectEqualSlices(f32, reference_attended.data, activations.attended.data);
+
+    var projected = try layer.attention_output.apply(reference_attended, model.tile);
+    defer projected.deinit();
+    var reference_ffn_residual = try tensor.Matrix.init(std.testing.allocator, 2, 4);
+    defer reference_ffn_residual.deinit();
+    @memcpy(reference_ffn_residual.data, tape.layer_inputs[0].data);
+    try tensor.addInPlace(&reference_ffn_residual, projected);
+    try std.testing.expectEqualSlices(f32, reference_ffn_residual.data, activations.ffn_residual_input.data);
+
+    var reference_ffn_norm = try tensor.Matrix.init(std.testing.allocator, 2, 4);
+    defer reference_ffn_norm.deinit();
+    try tensor.rmsNormRows(
+        reference_ffn_residual, layer.ffn_norm, config.rms_norm_epsilon, &reference_ffn_norm,
+    );
+    try std.testing.expectEqualSlices(f32, reference_ffn_norm.data, activations.ffn_norm_input.data);
+
+    var reference_gate = try layer.gate.apply(reference_ffn_norm, model.tile);
+    defer reference_gate.deinit();
+    var reference_up = try layer.up.apply(reference_ffn_norm, model.tile);
+    defer reference_up.deinit();
+    try std.testing.expectEqualSlices(f32, reference_gate.data, activations.gate_pre.data);
+    try std.testing.expectEqualSlices(f32, reference_up.data, activations.up_pre.data);
+
+    // Complete the independently reconstructed forward block and compare it
+    // to the residual stream captured by forwardTape.
+    for (reference_gate.data, reference_up.data) |*g, u| g.* = tensor.silu(g.*) * u;
+    var reference_ffn = try layer.down.apply(reference_gate, model.tile);
+    defer reference_ffn.deinit();
+    try tensor.addInPlace(&reference_ffn_residual, reference_ffn);
+    try std.testing.expectEqualSlices(f32, reference_ffn_residual.data, tape.final_norm_input.data);
 }
 
 test "finite-difference isolates attention residual branch input gradient" {
@@ -666,9 +777,11 @@ test "finite-difference check validates full decoder block gradients end to end"
         try std.testing.expectApproxEqAbs(check.analytical[check.index], numerical, tolerance);
     }
 
-    // Validate each token position independently against the real forward pass.
+    // Validate the derivative directly at the decoder input boundary,
+    // perturbing each row/position independently rather than the tied embedding table.
     try checkDecoderInputGradients(
-        &model, &tokens, &upstream, &grad_input, 0.01, @as(f64, tolerance),
+        &model, tape.layer_inputs[0].data, 2, &upstream,
+        &grad_input, 0.01, @as(f64, tolerance),
     );
 }
 
