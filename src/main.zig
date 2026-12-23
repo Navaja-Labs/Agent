@@ -34,9 +34,12 @@ fn readLineAlloc(a: std.mem.Allocator) ![]u8 {
 }
 
 fn readFile(path: []const u8, limit: usize) ![]u8 {
-    const path_z = try allocator.dupeZ(u8, path);
+    const path_z = try allocator.alloc(u8, path.len + 1);
     defer allocator.free(path_z);
-    const file = fopen(path_z.ptr, "rb") orelse return error.FileOpenFailed;
+    @memcpy(path_z[0..path.len], path);
+    path_z[path.len] = 0;
+    const path_ptr: [*:0]const u8 = @ptrCast(path_z.ptr);
+    const file = fopen(path_ptr, "rb") orelse return error.FileOpenFailed;
     defer _ = fclose(file);
 
     if (fseek(file, 0, 2) != 0) return error.FileSeekFailed;
