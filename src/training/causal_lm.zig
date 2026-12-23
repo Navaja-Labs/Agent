@@ -34,7 +34,7 @@ pub fn trainSequenceOutputHead(
     const hidden_batch = hidden.data[0..hidden_count];
     const targets = try allocator.alloc(usize, sample_count);
     defer allocator.free(targets);
-    for (0..sample_count) |position) targets[position] = token_ids[position + 1];
+    for (0..sample_count) |position| targets[position] = token_ids[position + 1];
 
     return objective.trainOutputBatch(
         allocator,
