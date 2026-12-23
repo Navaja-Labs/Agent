@@ -154,6 +154,75 @@ pub const Model = struct {
         self.initialized_layers = 0;
     }
 
+    /// Counts every trainable FP32 scalar in the model, including tied
+    /// embeddings, both norms in each block, all Q/K/V/O and SwiGLU matrices,
+    /// and the final norm. The count follows the architecture's parameterCount.
+    pub fn trainableParameterCount(self: *const Model) !usize {
+        var count = self.embeddings.data.len;
+        count = try std.math.add(usize, count, self.final_norm.len);
+        for (self.layers) |layer| {
+            const matrices = [_]usize{
+                layer.query.weight.data.len,
+                layer.key.weight.data.len,
+                layer.value.weight.data.len,
+                layer.attention_output.weight.data.len,
+                layer.gate.weight.data.len,
+                layer.up.weight.data.len,
+                layer.down.weight.data.len,
+            };
+            count = try std.math.add(usize, count, layer.attention_norm.len);
+            count = try std.math.add(usize, count, layer.ffn_norm.len);
+            for (matrices) |length| count = try std.math.add(usize, count, length);
+        }
+        return count;
+    }
+
+    /// Copies all trainable parameters into one deterministic flat vector.
+    /// This is an explicit staging API for optimizer/checkpoint code; callers
+    /// must run memory preflight before allocating a vector for the 1B model.
+    pub fn copyTrainableParameters(self: *const Model, destination: []f32) !void {
+        const expected = try self.trainableParameterCount();
+        if (destination.len != expected) return error.ParameterBufferShapeMismatch;
+        var offset: usize = 0;
+        copyInto(destination, &offset, self.embeddings.data);
+        for (self.layers) |layer| {
+            copyInto(destination, &offset, layer.attention_norm);
+            copyInto(destination, &offset, layer.ffn_norm);
+            copyInto(destination, &offset, layer.query.weight.data);
+            copyInto(destination, &offset, layer.key.weight.data);
+            copyInto(destination, &offset, layer.value.weight.data);
+            copyInto(destination, &offset, layer.attention_output.weight.data);
+            copyInto(destination, &offset, layer.gate.weight.data);
+            copyInto(destination, &offset, layer.up.weight.data);
+            copyInto(destination, &offset, layer.down.weight.data);
+        }
+        copyInto(destination, &offset, self.final_norm);
+    }
+
+    /// Writes a flat parameter vector using the same stable order as
+    /// copyTrainableParameters. Validation happens before any model mutation.
+    pub fn loadTrainableParameters(self: *Model, source: []const f32) !void {
+        const expected = try self.trainableParameterCount();
+        if (source.len != expected) return error.ParameterBufferShapeMismatch;
+        for (source) |value| if (!std.math.isFinite(value)) {
+            return error.NonFiniteTrainingValue;
+        };
+        var offset: usize = 0;
+        copyFrom(source, &offset, self.embeddings.data);
+        for (self.layers) |*layer| {
+            copyFrom(source, &offset, layer.attention_norm);
+            copyFrom(source, &offset, layer.ffn_norm);
+            copyFrom(source, &offset, layer.query.weight.data);
+            copyFrom(source, &offset, layer.key.weight.data);
+            copyFrom(source, &offset, layer.value.weight.data);
+            copyFrom(source, &offset, layer.attention_output.weight.data);
+            copyFrom(source, &offset, layer.gate.weight.data);
+            copyFrom(source, &offset, layer.up.weight.data);
+            copyFrom(source, &offset, layer.down.weight.data);
+        }
+        copyFrom(source, &offset, self.final_norm);
+    }
+
     /// Runs the model while recording residual-stream checkpoints for every
     /// decoder block. Intermediate projections are intentionally recomputed by
     /// backward to trade compute for a bounded activation-memory footprint.
@@ -294,6 +363,16 @@ pub const Model = struct {
     }
 };
 
+fn copyInto(destination: []f32, offset: *usize, source: []const f32) void {
+    @memcpy(destination[offset.* ..][0..source.len], source);
+    offset.* += source.len;
+}
+
+fn copyFrom(source: []const f32, offset: *usize, destination: []f32) void {
+    @memcpy(destination, source[offset.* ..][0..destination.len]);
+    offset.* += destination.len;
+}
+
 fn randomize(matrix: *Matrix, seed: u64, scale: f32) void {
     var state = if (seed == 0) @as(u64, 0x4e56424e414e4f31) else seed;
     for (matrix.data) |*value| {
@@ -351,6 +430,42 @@ fn causalAttention(
     return output;
 }
 
+test "flat trainable parameter layout covers every model parameter and round-trips" {
+    const config = ModelConfig{
+        .vocab_size = 16,
+        .hidden_size = 8,
+        .intermediate_size = 16,
+        .layer_count = 2,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 8,
+    };
+    var model = try Model.init(std.testing.allocator, config, 515, 4);
+    defer model.deinit();
+
+    const count = try model.trainableParameterCount();
+    try std.testing.expectEqual(try config.parameterCount(), @as(u64, @intCast(count)));
+
+    const flat = try std.testing.allocator.alloc(f32, count);
+    defer std.testing.allocator.free(flat);
+    try model.copyTrainableParameters(flat);
+    const original = try std.testing.allocator.dupe(f32, flat);
+    defer std.testing.allocator.free(original);
+
+    @memset(flat, 0.125);
+    try model.loadTrainableParameters(flat);
+    try model.copyTrainableParameters(flat);
+    for (flat) |value| try std.testing.expectEqual(@as(f32, 0.125), value);
+
+    try std.testing.expectError(
+        error.ParameterBufferShapeMismatch,
+        model.loadTrainableParameters(original[0 .. original.len - 1]),
+    );
+    try std.testing.expectError(
+        error.NonFiniteTrainingValue,
+        model.loadTrainableParameters(&[_]f32{std.math.nan(f32)} ** 1),
+    );
+}
 test "tiny causal Transformer produces finite vocabulary logits" {
     const config = ModelConfig{
         .vocab_size = 32,
