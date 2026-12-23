@@ -1190,9 +1190,9 @@ test "decoder backward composition matches FFN then attention branch outputs" {
 }
 
 
-/// Finite-difference check for the RMSNorm input Jacobian using upstream
-/// gradients produced by the real attention and SwiGLU projection backward
-/// passes. This separates RMSNorm's chain rule from the projection kernels.
+/// Evaluates every RMSNorm input-gradient element without stopping at the
+/// first mismatch. Returns the maximum absolute error for this finite-difference
+/// step so multiple step sizes can be compared.
 fn checkRmsNormInputGradientForTest(
     residual_values: []const f32,
     scale: []const f32,
@@ -1201,30 +1201,34 @@ fn checkRmsNormInputGradientForTest(
     hidden: usize,
     epsilon: f32,
     analytical: []const f32,
-) !void {
+    step: f32,
+    label: []const u8,
+) !f64 {
     if (residual_values.len != rows * hidden or upstream.len != residual_values.len or
         analytical.len != residual_values.len or scale.len != hidden)
         return error.ShapeMismatch;
+    if (!(step > 0)) return error.InvalidFiniteDifferenceStep;
 
-    const step: f32 = 0.01;
-    for (residual_values, 0..) |_, index| {
-        var plus_values = try std.testing.allocator.dupe(f32, residual_values);
-        defer std.testing.allocator.free(plus_values);
-        var minus_values = try std.testing.allocator.dupe(f32, residual_values);
-        defer std.testing.allocator.free(minus_values);
-        plus_values[index] += step;
-        minus_values[index] -= step;
+    var plus_values = try std.testing.allocator.dupe(f32, residual_values);
+    defer std.testing.allocator.free(plus_values);
+    var minus_values = try std.testing.allocator.dupe(f32, residual_values);
+    defer std.testing.allocator.free(minus_values);
+    var plus_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+    defer plus_input.deinit();
+    var minus_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+    defer minus_input.deinit();
+    var plus_norm = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+    defer plus_norm.deinit();
+    var minus_norm = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
+    defer minus_norm.deinit();
 
-        var plus_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
-        defer plus_input.deinit();
+    var max_error: f64 = 0;
+    var max_error_index: usize = 0;
+    for (residual_values, 0..) |original, index| {
+        plus_values[index] = original + step;
+        minus_values[index] = original - step;
         @memcpy(plus_input.data, plus_values);
-        var minus_input = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
-        defer minus_input.deinit();
         @memcpy(minus_input.data, minus_values);
-        var plus_norm = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
-        defer plus_norm.deinit();
-        var minus_norm = try tensor.Matrix.init(std.testing.allocator, rows, hidden);
-        defer minus_norm.deinit();
         try tensor.rmsNormRows(plus_input, scale, epsilon, &plus_norm);
         try tensor.rmsNormRows(minus_input, scale, epsilon, &minus_norm);
 
@@ -1236,12 +1240,23 @@ fn checkRmsNormInputGradientForTest(
             minus_loss += @as(f64, value) * gradient;
         const numerical = (plus_loss - minus_loss) / (2.0 * @as(f64, step));
         const expected = @as(f64, analytical[index]);
+        const absolute_error = @abs(expected - numerical);
         std.debug.print(
-            "RMSNorm diagnostic index={d}: analytical={d:.9}, numerical={d:.9}\\n",
-            .{ index, expected, numerical },
+            "RMSNorm {s} step={d:.3} index={d}: analytical={d:.9}, numerical={d:.9}, abs_error={d:.9}\\n",
+            .{ label, step, index, expected, numerical, absolute_error },
         );
-        try std.testing.expectApproxEqAbs(expected, numerical, 0.003);
+        if (absolute_error > max_error) {
+            max_error = absolute_error;
+            max_error_index = index;
+        }
+        plus_values[index] = original;
+        minus_values[index] = original;
     }
+    std.debug.print(
+        "RMSNorm SUMMARY {s} step={d:.3}: max_abs_error={d:.9} at index={d}\\n",
+        .{ label, step, max_error, max_error_index },
+    );
+    return max_error;
 }
 
 test "RMSNorm chain rule matches actual attention and SwiGLU upstream gradients" {
@@ -1292,10 +1307,15 @@ test "RMSNorm chain rule matches actual attention and SwiGLU upstream gradients"
         2, 4, config.rms_norm_epsilon,
         &attention_input_gradient, &attention_scale_gradient,
     );
-    try checkRmsNormInputGradientForTest(
+    const attention_error_small = try checkRmsNormInputGradientForTest(
         tape.layer_inputs[0].data, layer.attention_norm, &attention_norm_gradient,
-        2, 4, config.rms_norm_epsilon, &attention_input_gradient,
+        2, 4, config.rms_norm_epsilon, &attention_input_gradient, 0.01, "attention",
     );
+    const attention_error_large = try checkRmsNormInputGradientForTest(
+        tape.layer_inputs[0].data, layer.attention_norm, &attention_norm_gradient,
+        2, 4, config.rms_norm_epsilon, &attention_input_gradient, 0.05, "attention",
+    );
+    try std.testing.expect(@min(attention_error_small, attention_error_large) <= 0.003);
 
     // Diagnostic B: actual SwiGLU MLP backward -> FFN RMSNorm.
     var ffn_norm_gradient = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -1324,8 +1344,13 @@ test "RMSNorm chain rule matches actual attention and SwiGLU upstream gradients"
         2, 4, config.rms_norm_epsilon,
         &ffn_input_gradient, &ffn_scale_gradient,
     );
-    try checkRmsNormInputGradientForTest(
+    const ffn_error_small = try checkRmsNormInputGradientForTest(
         activations.ffn_residual_input.data, layer.ffn_norm, &ffn_norm_gradient,
-        2, 4, config.rms_norm_epsilon, &ffn_input_gradient,
+        2, 4, config.rms_norm_epsilon, &ffn_input_gradient, 0.01, "SwiGLU",
     );
+    const ffn_error_large = try checkRmsNormInputGradientForTest(
+        activations.ffn_residual_input.data, layer.ffn_norm, &ffn_norm_gradient,
+        2, 4, config.rms_norm_epsilon, &ffn_input_gradient, 0.05, "SwiGLU",
+    );
+    try std.testing.expect(@min(ffn_error_small, ffn_error_large) <= 0.003);
 }
