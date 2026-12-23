@@ -18,7 +18,7 @@ pub const Matrix = struct {
 
     pub fn deinit(self: *Matrix) void {
         self.allocator.free(self.data);
-        self.data = &.{};
+        self.data = undefined;
         self.rows = 0;
         self.cols = 0;
     }
