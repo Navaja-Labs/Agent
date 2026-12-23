@@ -844,3 +844,33 @@ test "MLP residual and RMSNorm backward joins direct and normalized paths" {
     try std.testing.expect(!std.mem.allEqual(f32, &dup, 0));
     try std.testing.expect(!std.mem.allEqual(f32, &ddown, 0));
 }
+
+
+test "attention residual and RMSNorm backward joins direct and normalized paths" {
+    const residual = [_]f32{ 1, 2 };
+    const normalized = [_]f32{ 0.5, 1 };
+    const scale = [_]f32{ 1, 1 };
+    const q = [_]f32{ 0.1, 0.2 };
+    const k = [_]f32{ 0.2, 0.1 };
+    const v = [_]f32{ 1, 2 };
+    const attended = [_]f32{ 1, 2 };
+    const identity = [_]f32{ 1, 0, 0, 1 };
+    const dy = [_]f32{ 1, 1 };
+    var dx = [_]f32{ 0, 0 };
+    var dscale = [_]f32{ 0, 0 };
+    var dout = [_]f32{ 0, 0, 0, 0 };
+    var dq = [_]f32{ 0, 0, 0, 0 };
+    var dk = [_]f32{ 0, 0, 0, 0 };
+    var dv = [_]f32{ 0, 0, 0, 0 };
+    try groupedAttentionResidualNormBackward(
+        std.testing.allocator, &residual, &normalized, &scale,
+        &q, &k, &v, &attended, &identity, &identity, &identity, &identity,
+        &dy, 1, 2, 1, 1, 2, 10_000, 0.00001,
+        &dx, &dscale, &dout, &dq, &dk, &dv,
+    );
+    for (dx) |value| try std.testing.expect(std.math.isFinite(value));
+    try std.testing.expect(dx[0] > 0 and dx[1] > 0);
+    try std.testing.expect(!std.mem.allEqual(f32, &dscale, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dout, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dv, 0));
+}
