@@ -97,3 +97,13 @@ El runtime NVB será responsable de interpretar el identificador `nvb_transforme
 - [ ] Confirmar el contrato exacto de metadatos y tensores junto con el diseño del lector GGUF.
 
 El paso de arquitectura queda implementado en el repositorio, pero no se marcará como completamente validado hasta que los tests se ejecuten con la versión de Zig objetivo.
+
+## Identidad lingüística
+
+NVB Nano se desarrolla con el español como idioma nativo y principal, con identidad hondureña/catracha dentro del español latinoamericano.
+
+- Priorizar corpus originales y legalmente utilizables en español latinoamericano, incluyendo fuentes hondureñas.
+- Aprender el voseo y expresiones hondureñas en su contexto natural, sin abusar de modismos ni caricaturizar el habla.
+- Mantener español claro y adaptable a usuarios de otros países latinoamericanos.
+- El tokenizer BPE definitivo debe entrenarse sobre el corpus multirregional en español; el idioma y el acento no se resuelven únicamente con el tokenizer, sino también con los datos de preentrenamiento y ajuste conversacional.
+- El inglés y otros idiomas serán capacidades secundarias, sin desplazar al español como lengua principal.
