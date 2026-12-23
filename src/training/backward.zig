@@ -175,6 +175,93 @@ pub fn causalAttentionBackward(
     }
 }
 
+/// Grouped-query causal attention backward.
+/// Q/dQ use [sequence, query_heads * head_dim]; K/V and their gradients
+/// use [sequence, kv_heads * head_dim]. Query heads in each group share
+/// the same KV head, so dK/dV accumulate contributions from every query head.
+pub fn groupedCausalAttentionBackward(
+    allocator: std.mem.Allocator,
+    q: []const f32,
+    k: []const f32,
+    v: []const f32,
+    sequence: usize,
+    query_heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    grad_output: []const f32,
+    grad_q: []f32,
+    grad_k: []f32,
+    grad_v: []f32,
+) !void {
+    if (sequence == 0 or query_heads == 0 or kv_heads == 0 or head_dim == 0 or
+        query_heads % kv_heads != 0)
+        return error.InvalidAttentionShape;
+    const q_width = try std.math.mul(usize, query_heads, head_dim);
+    const kv_width = try std.math.mul(usize, kv_heads, head_dim);
+    const q_count = try std.math.mul(usize, sequence, q_width);
+    const kv_count = try std.math.mul(usize, sequence, kv_width);
+    if (q.len != q_count or grad_output.len != q_count or grad_q.len != q_count or
+        k.len != kv_count or v.len != kv_count or grad_k.len != kv_count or grad_v.len != kv_count)
+        return error.ShapeMismatch;
+
+    const probabilities = try allocator.alloc(f32, sequence);
+    defer allocator.free(probabilities);
+    const grad_probabilities = try allocator.alloc(f32, sequence);
+    defer allocator.free(grad_probabilities);
+    const scale = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
+    const group_size = query_heads / kv_heads;
+
+    for (0..sequence) |position| {
+        for (0..query_heads) |query_head| {
+            const kv_head = query_head / group_size;
+            const q_offset = position * q_width + query_head * head_dim;
+            const qrow = q[q_offset ..][0..head_dim];
+            const dy = grad_output[q_offset ..][0..head_dim];
+            var maximum: f32 = -std.math.inf(f32);
+            for (0..position + 1) |key_position| {
+                const k_offset = key_position * kv_width + kv_head * head_dim;
+                const krow = k[k_offset ..][0..head_dim];
+                var dot: f32 = 0;
+                for (qrow, krow) |a, b| dot += a * b;
+                probabilities[key_position] = dot * scale;
+                maximum = @max(maximum, probabilities[key_position]);
+            }
+            var exponential_sum: f64 = 0;
+            for (probabilities[0 .. position + 1]) |*score| {
+                score.* = @floatCast(@exp(@as(f64, score.* - maximum)));
+                exponential_sum += score.*;
+            }
+            for (probabilities[0 .. position + 1]) |*probability|
+                probability.* = @floatCast(@as(f64, probability.*) / exponential_sum);
+
+            var weighted_gradient: f64 = 0;
+            for (0..position + 1) |key_position| {
+                const kv_offset = key_position * kv_width + kv_head * head_dim;
+                const vrow = v[kv_offset ..][0..head_dim];
+                var dot: f64 = 0;
+                for (dy, vrow) |a, b| dot += @as(f64, a) * b;
+                grad_probabilities[key_position] = @floatCast(dot);
+                weighted_gradient += @as(f64, probabilities[key_position]) * dot;
+                const gv = grad_v[kv_offset ..][0..head_dim];
+                for (gv, dy) |*dst, upstream| dst.* += probabilities[key_position] * upstream;
+            }
+
+            const gq = grad_q[q_offset ..][0..head_dim];
+            for (0..position + 1) |key_position| {
+                const kv_offset = key_position * kv_width + kv_head * head_dim;
+                const p = probabilities[key_position];
+                const ds = p * (grad_probabilities[key_position] - @as(f32, @floatCast(weighted_gradient)));
+                const krow = k[kv_offset ..][0..head_dim];
+                const gk = grad_k[kv_offset ..][0..head_dim];
+                for (0..head_dim) |d| {
+                    gq[d] += ds * scale * krow[d];
+                    gk[d] += ds * scale * qrow[d];
+                }
+            }
+        }
+    }
+}
+
 /// Backward for a bias-free dense layer Y = X * transpose(W).
 /// X=[rows,input], W=[output,input], dY=[rows,output].
 /// dX and dW are accumulated into caller-zeroed buffers.
@@ -280,4 +367,21 @@ test "causal attention backward produces finite accumulated gradients" {
     for (dk) |value| try std.testing.expect(std.math.isFinite(value));
     for (dv) |value| try std.testing.expect(std.math.isFinite(value));
     try std.testing.expect(dv[0] > 0 and dv[2] > 0);
+}
+
+test "GQA backward accumulates shared KV-head gradients" {
+    const q = [_]f32{ 1, 0, 0, 1 };
+    const k = [_]f32{ 1, 0 };
+    const v = [_]f32{ 2, 3 };
+    const dy = [_]f32{ 1, 1, 1, 1 };
+    var dq = [_]f32{ 0, 0, 0, 0 };
+    var dk = [_]f32{ 0, 0 };
+    var dv = [_]f32{ 0, 0 };
+    try groupedCausalAttentionBackward(
+        std.testing.allocator, &q, &k, &v, 1, 2, 1, 1,
+        &dy, &dq, &dk, &dv,
+    );
+    try std.testing.expectEqual(@as(f32, 2), dv[0]);
+    try std.testing.expect(std.math.isFinite(dk[0]));
+    for (dq) |value| try std.testing.expect(std.math.isFinite(value));
 }
