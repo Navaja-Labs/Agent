@@ -53,3 +53,14 @@ NVB Nano se desarrolla con el español como idioma nativo y principal, con ident
 - Mantener español claro y adaptable a usuarios de otros países latinoamericanos.
 - El tokenizer BPE definitivo debe entrenarse sobre el corpus multirregional en español; el idioma y el acento no se resuelven únicamente con el tokenizer, sino también con los datos de preentrenamiento y ajuste conversacional.
 - El inglés y otros idiomas serán capacidades secundarias, sin desplazar al español como lengua principal.
+
+### Training status
+
+The training objective currently provides stable softmax cross-entropy, gradients
+for the tied output projection, and the corresponding gradient with respect to
+the final hidden vector. A single output-head update can be applied with AdamW.
+This is a tested training component, **not full Transformer backpropagation**:
+gradients are not yet propagated through RMSNorm, RoPE, causal attention,
+SwiGLU blocks, residual paths, or token embeddings. Full end-to-end training
+must not be considered available until those backward paths and an integrated
+sequence/batch trainer are implemented and tested.
