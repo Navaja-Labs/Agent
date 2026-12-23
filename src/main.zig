@@ -91,7 +91,8 @@ fn parseManifest(bytes: []const u8) !VerifiedManifest {
     if (!safeFilename(model_name) or !std.mem.endsWith(u8, model_name, ".gguf"))
         return error.InvalidManifestPath;
     const trailing_line = lines.next() orelse return error.InvalidManifest;
-    if (trailing_line.len != 0 or lines.next() != null) return error.MultipleManifestEntries;
+    if (trailing_line.len != 0) return error.MultipleManifestEntries;
+    if (lines.next()) |_| return error.MultipleManifestEntries;
     return .{ .package = package, .version = version, .expected_hash = hash, .model_name = model_name };
 }
 
@@ -140,6 +141,11 @@ fn verifySignature(manifest: []const u8, signature_bytes: []const u8) !void {
     try sig.verify(manifest, key);
 }
 
+fn pathBasename(path: []const u8) []const u8 {
+    if (std.mem.lastIndexOfAny(u8, path, "/\\\\")) |index| return path[index + 1 ..];
+    return path;
+}
+
 fn verifyModel(path: []const u8) !void {
     const model = try readFile(path, max_model_size);
     defer allocator.free(model);
@@ -156,7 +162,7 @@ fn verifyModel(path: []const u8) !void {
     defer allocator.free(signature);
 
     const manifest = try parseManifest(manifest_bytes);
-    const basename = std.fs.path.basename(path);
+    const basename = pathBasename(path);
     if (!std.mem.eql(u8, basename, manifest.model_name)) return error.ManifestModelNameMismatch;
     try verifyHash(manifest.expected_hash, model);
     try verifySignature(manifest_bytes, signature);
