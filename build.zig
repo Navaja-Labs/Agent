@@ -14,6 +14,10 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
+    const run_exe = b.addRunArtifact(exe);
+    const run_step = b.step("run", "Run NVB Nano Q4 1B");
+    run_step.dependOn(&run_exe.step);
+
     const security_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/security/ed25519.zig"),
