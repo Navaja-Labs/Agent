@@ -28,6 +28,9 @@ fn linuxDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
     defer dir.close();
     var result = scheduler.CacheInfo{ .logical_cores = cpuCount(), .detected = false };
     var found = false;
+    var seen_l1 = false;
+    var seen_l2 = false;
+    var seen_l3 = false;
     var iterator = dir.iterate();
     while (tryNext(&iterator)) |entry| {
         if (entry.kind != .directory) continue;
@@ -48,9 +51,9 @@ fn linuxDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
         const level = std.fmt.parseInt(u8, std.mem.trim(u8, level_text, " \r\n\t"), 10) catch continue;
         const cache_type = std.mem.trim(u8, type_text, " \r\n\t");
         const size = parseSize(std.mem.trim(u8, size_text, " \r\n\t")) orelse continue;
-        if (level == 1 and std.mem.eql(u8, cache_type, "Data")) result.l1_data_bytes = size;
-        if (level == 2 and (result.l2_bytes == 256 * 1024 or size > result.l2_bytes)) result.l2_bytes = size;
-        if (level == 3 and size > result.l3_bytes) result.l3_bytes = size;
+        if (level == 1 and std.mem.eql(u8, cache_type, "Data")) { result.l1_data_bytes = if (seen_l1) @max(result.l1_data_bytes, size) else size; seen_l1 = true; }
+        if (level == 2) { result.l2_bytes = if (seen_l2) @max(result.l2_bytes, size) else size; seen_l2 = true; }
+        if (level == 3) { result.l3_bytes = if (seen_l3) @max(result.l3_bytes, size) else size; seen_l3 = true; }
         found = true;
     }
     if (!found) return null;
@@ -68,7 +71,7 @@ const windows = struct {
 
 fn windowsDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
     var required: u32 = 0;
-    _ = windows.GetLogicalProcessorInformation(undefined, &required);
+    _ = windows.GetLogicalProcessorInformation(@ptrFromInt(0), &required);
     if (required == 0 or required > 1024 * 1024) return null;
     const buffer = allocator.alloc(u8, required) catch return null;
     defer allocator.free(buffer);
@@ -86,9 +89,9 @@ fn windowsDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
         const level = buffer[offset + union_offset];
         const size = readU32(buffer[offset + union_offset + 4 ..][0..4]);
         if (size == 0) continue;
-        if (level == 1) result.l1_data_bytes = @max(result.l1_data_bytes, size);
-        if (level == 2) result.l2_bytes = @max(result.l2_bytes, size);
-        if (level == 3) result.l3_bytes = @max(result.l3_bytes, size);
+        if (level == 1) { result.l1_data_bytes = if (seen_l1) @max(result.l1_data_bytes, size) else size; seen_l1 = true; }
+        if (level == 2) { result.l2_bytes = if (seen_l2) @max(result.l2_bytes, size) else size; seen_l2 = true; }
+        if (level == 3) { result.l3_bytes = if (seen_l3) @max(result.l3_bytes, size) else size; seen_l3 = true; }
         found = true;
     }
     if (!found) return null;
