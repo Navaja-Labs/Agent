@@ -64,3 +64,19 @@ gradients are not yet propagated through RMSNorm, RoPE, causal attention,
 SwiGLU blocks, residual paths, or token embeddings. Full end-to-end training
 must not be considered available until those backward paths and an integrated
 sequence/batch trainer are implemented and tested.
+
+### Backward-kernel progress
+
+The training module now includes derivative kernels for RMSNorm (including
+scale gradients), SwiGLU, residual additions, the inverse RoPE rotation,
+embedding-gradient accumulation, and single-head causal scaled-dot-product
+attention. The language-model objective also supports averaged mini-batches
+for the tied output head and applies one AdamW update per batch.
+
+**Scope limitation:** these kernels are not yet wired into a complete reverse
+pass over `Model.forward`. The current attention backward kernel is single-head;
+the production model uses grouped/multi-head attention. Q/K/V/O and SwiGLU
+projection weight gradients, multi-layer activation storage/recomputation,
+full GQA head mapping, final sequence loss integration, and checkpointed
+end-to-end training remain unfinished. Do not use this branch to claim that
+NVB Nano can currently train end-to-end.
