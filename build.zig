@@ -95,13 +95,18 @@ pub fn build(b: *std.Build) void {
     const transformer_tests = b.addTest(.{ .root_module = transformer_module });
     const inference_tests = b.addTest(.{ .root_module = inference_module });
 
-    const memory_plan_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/training/memory_plan.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
+    const memory_plan_module = b.createModule(.{
+        .root_source_file = b.path("src/training/memory_plan.zig"),
+        .target = target,
+        .optimize = optimize,
     });
+    const memory_config_module = b.createModule(.{
+        .root_source_file = b.path("src/model/config.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    memory_plan_module.addImport("config", memory_config_module);
+    const memory_plan_tests = b.addTest(.{ .root_module = memory_plan_module });
 
     const backward_tests = b.addTest(.{
         .root_module = b.createModule(.{
