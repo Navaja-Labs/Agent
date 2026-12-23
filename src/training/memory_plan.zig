@@ -22,7 +22,7 @@ pub const Plan = struct {
 /// sequence_length and batch_size must be nonzero and within model context.
 pub fn estimate(config: config_mod.ModelConfig, sequence_length: usize, batch_size: usize) !Plan {
     try config.validate();
-    if (sequence_length == 0 or batch_size == 0 or sequence_length > config.context_length)
+    if (sequence_length == 0 or batch_size == 0 or sequence_length > @as(usize, config.context_length))
         return error.InvalidTrainingShape;
 
     const params = try config.parameterCount();
