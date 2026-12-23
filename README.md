@@ -1,33 +1,22 @@
 # NVB Nano Q4 1B
 
-Primer modelo planeado de la familia NVB de Navaja Labs.
+Primer modelo local de uso general de Navaja Labs, desarrollado en Zig.
 
-Esta rama prepara la base del proyecto en Zig y prioriza la identidad y la autenticidad de los paquetes. El motor de inferencia se desarrollará después.
+## Estado
+La rama prioriza la cadena de confianza antes del motor de inferencia:
+- Huella decimal de 50 dígitos para identificar claves públicas.
+- Verificación de firmas Ed25519.
+- Manifiesto canónico V1 con rutas seguras y hashes SHA-256.
+- Pruebas automatizadas mediante `zig build test`.
 
-## Seguridad implementada
-
-- Huella de clave pública: exactamente 50 dígitos decimales, derivada de SHA-256.
-- Verificación Ed25519: firma de 64 bytes y clave pública de 32 bytes.
-- Rechazo de longitudes incorrectas y mensajes/manifiestos alterados.
-- Pruebas automatizadas de aceptación y rechazo de firmas.
-
-La clave pública confiable tendrá que venir fijada en el Launcher oficial. No se debe confiar en una clave pública que venga únicamente dentro del paquete descargado.
-
-Consulta [SECURITY.md](SECURITY.md).
+El motor de inferencia y la carga GGUF/Q4 todavía no están implementados.
 
 ## Compilar y probar
-
-Requiere Zig 0.13.0 o posterior:
-
+Requiere Zig 0.13 o posterior:
 ```sh
 zig build
 zig build test
 ```
+Consulta SECURITY.md para el diseño de confianza y sus limitaciones.
 
-## Pendiente
-
-- Formato canónico del manifiesto y hashes SHA-256 de archivos.
-- Herramienta de publicación para firmar manifiestos fuera del repositorio.
-- Clave raíz oficial fijada en el Launcher.
-- Integración de verificación en el Launcher.
-- Motor de inferencia NVB Nano.
+La meta aproximada de 1.25 GB de RAM es un objetivo de diseño que deberá medirse, no una garantía.

@@ -1,9 +1,7 @@
 const std = @import("std");
-
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-
     const exe = b.addExecutable(.{
         .name = "nvb-nano",
         .root_source_file = b.path("src/main.zig"),
@@ -11,13 +9,19 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     b.installArtifact(exe);
-
-    const tests = b.addTest(.{
+    const security_tests = b.addTest(.{
         .root_source_file = b.path("src/security/ed25519.zig"),
         .target = target,
         .optimize = optimize,
     });
-    const run_tests = b.addRunArtifact(tests);
-    const test_step = b.step("test", "Run security tests");
-    test_step.dependOn(&run_tests.step);
+    const manifest_tests = b.addTest(.{
+        .root_source_file = b.path("src/security/manifest.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const run_security = b.addRunArtifact(security_tests);
+    const run_manifest = b.addRunArtifact(manifest_tests);
+    const test_step = b.step("test", "Run NVB security and manifest tests");
+    test_step.dependOn(&run_security.step);
+    test_step.dependOn(&run_manifest.step);
 }
