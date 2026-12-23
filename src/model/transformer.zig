@@ -137,9 +137,11 @@ pub const Model = struct {
         self.initialized_layers = 0;
     }
 
-    /// Returns next-token logits for the final input position.
-    /// Causal attention only reads keys/values at positions <= query position.
-    pub fn forward(self: *const Model, token_ids: []const u32) ![]f32 {
+    /// Runs the complete Transformer and returns normalized hidden states for
+    /// every input position. The caller owns the returned matrix. Training uses
+    /// these states to form next-token losses; this is a forward tape boundary,
+    /// not yet a complete backward pass through Transformer layers.
+    pub fn forwardHidden(self: *const Model, token_ids: []const u32) !Matrix {
         if (token_ids.len == 0 or token_ids.len > @as(usize, self.config.context_length))
             return error.InvalidSequenceLength;
         var hidden = try Matrix.init(self.allocator, token_ids.len, @as(usize, self.config.hidden_size));
@@ -184,9 +186,16 @@ pub const Model = struct {
         }
 
         var final_hidden = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
-        defer final_hidden.deinit();
+        errdefer final_hidden.deinit();
         try tensor.rmsNormRows(hidden, self.final_norm, self.config.rms_norm_epsilon, &final_hidden);
+        return final_hidden;
+    }
 
+    /// Returns next-token logits for the final input position.
+    /// Causal attention only reads keys/values at positions <= query position.
+    pub fn forward(self: *const Model, token_ids: []const u32) ![]f32 {
+        var final_hidden = try self.forwardHidden(token_ids);
+        defer final_hidden.deinit();
         const logits = try self.allocator.alloc(f32, @as(usize, self.config.vocab_size));
         errdefer self.allocator.free(logits);
         const last = final_hidden.data[(final_hidden.rows - 1) * final_hidden.cols ..][0..final_hidden.cols];
@@ -270,6 +279,11 @@ test "tiny causal Transformer produces finite vocabulary logits" {
     try config.validate();
     var model = try Model.init(std.testing.allocator, config, 1234, 4);
     defer model.deinit();
+    var all_hidden = try model.forwardHidden(&[_]u32{ 1, 2, 3, 4 });
+    defer all_hidden.deinit();
+    try std.testing.expectEqual(@as(usize, 4), all_hidden.rows);
+    try std.testing.expectEqual(@as(usize, 16), all_hidden.cols);
+    for (all_hidden.data) |value| try std.testing.expect(std.math.isFinite(value));
     const logits = try model.forward(&[_]u32{ 1, 2, 3, 4 });
     defer std.testing.allocator.free(logits);
     try std.testing.expectEqual(@as(usize, 32), logits.len);
