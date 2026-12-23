@@ -88,6 +88,23 @@ const Layer = struct {
     }
 };
 
+/// Training checkpoint tape. Stores each block's residual-stream input and
+/// the final normalized hidden states. Backward can recompute block-local
+/// intermediates from these checkpoints instead of retaining every temporary.
+pub const ForwardTape = struct {
+    allocator: std.mem.Allocator,
+    layer_inputs: []Matrix,
+    initialized_inputs: usize = 0,
+    final_hidden: Matrix,
+
+    pub fn deinit(self: *ForwardTape) void {
+        for (self.layer_inputs[0..self.initialized_inputs]) |*matrix| matrix.deinit();
+        self.allocator.free(self.layer_inputs);
+        self.final_hidden.deinit();
+        self.initialized_inputs = 0;
+    }
+};
+
 pub const Model = struct {
     allocator: std.mem.Allocator,
     config: ModelConfig,
@@ -135,6 +152,74 @@ pub const Model = struct {
         self.layers_allocated = false;
         self.final_norm_allocated = false;
         self.initialized_layers = 0;
+    }
+
+    /// Runs the model while recording residual-stream checkpoints for every
+    /// decoder block. Intermediate projections are intentionally recomputed by
+    /// backward to trade compute for a bounded activation-memory footprint.
+    pub fn forwardTape(self: *const Model, token_ids: []const u32) !ForwardTape {
+        if (token_ids.len == 0 or token_ids.len > @as(usize, self.config.context_length))
+            return error.InvalidSequenceLength;
+
+        var hidden = try Matrix.init(self.allocator, token_ids.len, @as(usize, self.config.hidden_size));
+        defer hidden.deinit();
+        for (token_ids, 0..) |id, position| {
+            if (id >= self.config.vocab_size) return error.TokenOutOfRange;
+            const source = self.embeddings.data[@as(usize, id) * self.embeddings.cols ..][0..self.embeddings.cols];
+            @memcpy(hidden.data[position * hidden.cols ..][0..hidden.cols], source);
+        }
+
+        const checkpoints = try self.allocator.alloc(Matrix, self.layers.len);
+        errdefer {
+            for (checkpoints[0..checkpoint_count]) |*matrix| matrix.deinit();
+            self.allocator.free(checkpoints);
+        }
+        var checkpoint_count: usize = 0;
+
+        for (self.layers) |layer| {
+            checkpoints[checkpoint_count] = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+            @memcpy(checkpoints[checkpoint_count].data, hidden.data);
+            checkpoint_count += 1;
+
+            var normalized = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+            defer normalized.deinit();
+            try tensor.rmsNormRows(hidden, layer.attention_norm, self.config.rms_norm_epsilon, &normalized);
+            var q = try layer.query.apply(normalized, self.tile);
+            defer q.deinit();
+            var k = try layer.key.apply(normalized, self.tile);
+            defer k.deinit();
+            var v = try layer.value.apply(normalized, self.tile);
+            defer v.deinit();
+            try tensor.applyRope(&q, self.config.attention_heads, 0, self.config.rope_theta);
+            try tensor.applyRope(&k, self.config.key_value_heads, 0, self.config.rope_theta);
+            var attended = try causalAttention(self.allocator, q, k, v, self.config.attention_heads, self.config.key_value_heads);
+            defer attended.deinit();
+            var projected = try layer.attention_output.apply(attended, self.tile);
+            defer projected.deinit();
+            try tensor.addInPlace(&hidden, projected);
+
+            var normalized_ffn = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+            defer normalized_ffn.deinit();
+            try tensor.rmsNormRows(hidden, layer.ffn_norm, self.config.rms_norm_epsilon, &normalized_ffn);
+            var gate = try layer.gate.apply(normalized_ffn, self.tile);
+            defer gate.deinit();
+            var up = try layer.up.apply(normalized_ffn, self.tile);
+            defer up.deinit();
+            for (gate.data, up.data) |*g, u| g.* = tensor.silu(g.*) * u;
+            var ffn = try layer.down.apply(gate, self.tile);
+            defer ffn.deinit();
+            try tensor.addInPlace(&hidden, ffn);
+        }
+
+        var final_hidden = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+        errdefer final_hidden.deinit();
+        try tensor.rmsNormRows(hidden, self.final_norm, self.config.rms_norm_epsilon, &final_hidden);
+        return .{
+            .allocator = self.allocator,
+            .layer_inputs = checkpoints,
+            .initialized_inputs = checkpoint_count,
+            .final_hidden = final_hidden,
+        };
     }
 
     /// Runs the complete Transformer and returns normalized hidden states for
