@@ -906,3 +906,172 @@ test "finite-difference validates complete SwiGLU residual and RMSNorm input gra
         activations.ffn_residual_input.data, 0.01, 0.003,
     );
 }
+
+
+test "decoder backward composition matches FFN then attention branch outputs" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8,
+        .hidden_size = 4,
+        .intermediate_size = 4,
+        .layer_count = 1,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    var tape = try model.forwardTape(&tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    const elements = tokens.len * config.hidden_size;
+    const layer = model.layers[0];
+    const grad_after_ffn = try std.testing.allocator.alloc(f32, elements);
+    defer std.testing.allocator.free(grad_after_ffn);
+    const grad_after_attention = try std.testing.allocator.alloc(f32, elements);
+    defer std.testing.allocator.free(grad_after_attention);
+    const grad_combined = try std.testing.allocator.alloc(f32, elements);
+    defer std.testing.allocator.free(grad_combined);
+    const grad_norm_scale = try std.testing.allocator.alloc(f32, config.hidden_size);
+    defer std.testing.allocator.free(grad_norm_scale);
+    const grad_gate = try std.testing.allocator.alloc(f32, config.hidden_size * config.intermediate_size);
+    defer std.testing.allocator.free(grad_gate);
+    const grad_up = try std.testing.allocator.alloc(f32, config.hidden_size * config.intermediate_size);
+    defer std.testing.allocator.free(grad_up);
+    const grad_down = try std.testing.allocator.alloc(f32, config.hidden_size * config.intermediate_size);
+    defer std.testing.allocator.free(grad_down);
+    const grad_attention_norm = try std.testing.allocator.alloc(f32, config.hidden_size);
+    defer std.testing.allocator.free(grad_attention_norm);
+    const grad_attention_output = try std.testing.allocator.alloc(f32, config.hidden_size * config.hidden_size);
+    defer std.testing.allocator.free(grad_attention_output);
+    const grad_query = try std.testing.allocator.alloc(f32, config.hidden_size * config.hidden_size);
+    defer std.testing.allocator.free(grad_query);
+    const grad_key = try std.testing.allocator.alloc(f32, config.key_value_heads * config.headDimension() * config.hidden_size);
+    defer std.testing.allocator.free(grad_key);
+    const grad_value = try std.testing.allocator.alloc(f32, config.key_value_heads * config.headDimension() * config.hidden_size);
+    defer std.testing.allocator.free(grad_value);
+    const grad_full_ffn_norm = try std.testing.allocator.alloc(f32, config.hidden_size);
+    defer std.testing.allocator.free(grad_full_ffn_norm);
+    const grad_full_gate = try std.testing.allocator.alloc(f32, config.hidden_size * config.intermediate_size);
+    defer std.testing.allocator.free(grad_full_gate);
+    const grad_full_up = try std.testing.allocator.alloc(f32, config.hidden_size * config.intermediate_size);
+    defer std.testing.allocator.free(grad_full_up);
+    const grad_full_down = try std.testing.allocator.alloc(f32, config.hidden_size * config.intermediate_size);
+    defer std.testing.allocator.free(grad_full_down);
+
+    @memset(grad_after_ffn, 0);
+    @memset(grad_after_attention, 0);
+    @memset(grad_combined, 0);
+    @memset(grad_norm_scale, 0);
+    @memset(grad_gate, 0);
+    @memset(grad_up, 0);
+    @memset(grad_down, 0);
+    @memset(grad_attention_norm, 0);
+    @memset(grad_attention_output, 0);
+    @memset(grad_query, 0);
+    @memset(grad_key, 0);
+    @memset(grad_value, 0);
+    @memset(grad_full_ffn_norm, 0);
+    @memset(grad_full_gate, 0);
+    @memset(grad_full_up, 0);
+    @memset(grad_full_down, 0);
+
+    try backward.swigluMlpResidualNormBackward(
+        std.testing.allocator,
+        activations.ffn_residual_input.data,
+        activations.ffn_norm_input.data,
+        layer.ffn_norm,
+        activations.gate_pre.data,
+        activations.up_pre.data,
+        layer.down.weight.data,
+        layer.gate.weight.data,
+        layer.up.weight.data,
+        &upstream,
+        tokens.len,
+        config.hidden_size,
+        config.intermediate_size,
+        config.rms_norm_epsilon,
+        grad_after_ffn,
+        grad_norm_scale,
+        grad_gate,
+        grad_up,
+        grad_down,
+    );
+
+    try backward.groupedAttentionResidualNormBackward(
+        std.testing.allocator,
+        tape.layer_inputs[0].data,
+        activations.attention_norm_input.data,
+        layer.attention_norm,
+        activations.q_rope.data,
+        activations.k_rope.data,
+        activations.v.data,
+        activations.attended.data,
+        layer.attention_output.weight.data,
+        layer.query.weight.data,
+        layer.key.weight.data,
+        layer.value.weight.data,
+        grad_after_ffn,
+        tokens.len,
+        config.hidden_size,
+        config.attention_heads,
+        config.key_value_heads,
+        config.headDimension(),
+        config.rope_theta,
+        config.rms_norm_epsilon,
+        grad_after_attention,
+        grad_attention_norm,
+        grad_attention_output,
+        grad_query,
+        grad_key,
+        grad_value,
+    );
+
+    try backward.decoderLayerBackward(std.testing.allocator, .{
+        .rows = tokens.len,
+        .hidden_size = config.hidden_size,
+        .intermediate_size = config.intermediate_size,
+        .query_heads = config.attention_heads,
+        .kv_heads = config.key_value_heads,
+        .head_dim = config.headDimension(),
+        .rope_theta = config.rope_theta,
+        .epsilon = config.rms_norm_epsilon,
+        .layer_input = tape.layer_inputs[0].data,
+        .attention_norm_input = activations.attention_norm_input.data,
+        .attention_norm_scale = layer.attention_norm,
+        .q_rope = activations.q_rope.data,
+        .k_rope = activations.k_rope.data,
+        .v = activations.v.data,
+        .attended = activations.attended.data,
+        .attention_output_weights = layer.attention_output.weight.data,
+        .query_weights = layer.query.weight.data,
+        .key_weights = layer.key.weight.data,
+        .value_weights = layer.value.weight.data,
+        .ffn_residual_input = activations.ffn_residual_input.data,
+        .ffn_norm_input = activations.ffn_norm_input.data,
+        .ffn_norm_scale = layer.ffn_norm,
+        .gate_pre = activations.gate_pre.data,
+        .up_pre = activations.up_pre.data,
+        .down_weights = layer.down.weight.data,
+        .gate_weights = layer.gate.weight.data,
+        .up_weights = layer.up.weight.data,
+        .grad_output = &upstream,
+    }, .{
+        .grad_input = grad_combined,
+        .grad_attention_norm_scale = grad_attention_norm,
+        .grad_attention_output_weights = grad_attention_output,
+        .grad_query_weights = grad_query,
+        .grad_key_weights = grad_key,
+        .grad_value_weights = grad_value,
+        .grad_ffn_norm_scale = grad_full_ffn_norm,
+        .grad_gate_weights = grad_full_gate,
+        .grad_up_weights = grad_full_up,
+        .grad_down_weights = grad_full_down,
+    });
+
+    for (grad_combined, grad_after_attention) |combined, sequential|
+        try std.testing.expectApproxEqAbs(sequential, combined, 0.000001);
+}
