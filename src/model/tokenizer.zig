@@ -23,7 +23,9 @@ pub const Tokenizer = struct {
         if (vocab_size < first_merge_id) return error.InvalidVocabularySize;
         var expected = first_merge_id;
         for (merges) |merge| {
-            if (merge.left >= expected or merge.right >= expected or merge.result != expected)
+            if (merge.left >= expected or merge.right >= expected or merge.result != expected or
+                merge.left == bos_id or merge.left == eos_id or merge.left == unk_id or
+                merge.right == bos_id or merge.right == eos_id or merge.right == unk_id)
                 return error.InvalidMergeTable;
             expected += 1;
         }
@@ -118,6 +120,11 @@ test "byte fallback round-trips UTF-8 without external files" {
     const decoded = try tokenizer.decode(ids);
     defer std.testing.allocator.free(decoded);
     try std.testing.expectEqualStrings(source, decoded);
+}
+
+test "BPE merge tables cannot consume reserved special tokens" {
+    const invalid = [_]Merge{.{ .left = bos_id, .right = 'a', .result = first_merge_id }};
+    try std.testing.expectError(error.InvalidMergeTable, Tokenizer.init(std.testing.allocator, 320, &invalid));
 }
 
 test "ordered BPE merges compress repeated byte pairs" {
