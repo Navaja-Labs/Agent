@@ -1,5 +1,7 @@
 //! Platform cache topology detection for Linux and Windows.
-//! Windows uses GetLogicalProcessorInformation; Linux uses sysfs.
+//! Windows uses GetLogicalProcessorInformation. Linux currently uses a
+//! conservative fallback because Zig 0.17's std.Io filesystem API replaced
+//! the legacy std.fs.openDirAbsolute/readFileAlloc interface.
 const std = @import("std");
 const scheduler = @import("smart_cache.zig");
 
@@ -17,52 +19,21 @@ fn parseSize(text: []const u8) ?usize {
     var end = text.len;
     var multiplier: usize = 1;
     const suffix = text[text.len - 1];
-    if (suffix == 'K' or suffix == 'k') { multiplier = 1024; end -= 1; }
-    if (suffix == 'M' or suffix == 'm') { multiplier = 1024 * 1024; end -= 1; }
+    if (suffix == 'K' or suffix == 'k') {
+        multiplier = 1024;
+        end -= 1;
+    } else if (suffix == 'M' or suffix == 'm') {
+        multiplier = 1024 * 1024;
+        end -= 1;
+    }
     const number = std.fmt.parseInt(usize, text[0..end], 10) catch return null;
     return std.math.mul(usize, number, multiplier) catch null;
 }
 
-fn linuxDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
-    var dir = std.fs.openDirAbsolute("/sys/devices/system/cpu/cpu0/cache", .{ .iterate = true }) catch return null;
-    defer dir.close();
-    var result = scheduler.CacheInfo{ .logical_cores = cpuCount(), .detected = false };
-    var found = false;
-    var seen_l1 = false;
-    var seen_l2 = false;
-    var seen_l3 = false;
-    var iterator = dir.iterate();
-    while (tryNext(&iterator)) |entry| {
-        if (entry.kind != .directory) continue;
-        const base = std.fmt.allocPrint(allocator, "/sys/devices/system/cpu/cpu0/cache/{s}", .{entry.name}) catch continue;
-        defer allocator.free(base);
-        const level_path = std.fmt.allocPrint(allocator, "{s}/level", .{base}) catch continue;
-        defer allocator.free(level_path);
-        const type_path = std.fmt.allocPrint(allocator, "{s}/type", .{base}) catch continue;
-        defer allocator.free(type_path);
-        const size_path = std.fmt.allocPrint(allocator, "{s}/size", .{base}) catch continue;
-        defer allocator.free(size_path);
-        const level_text = std.fs.cwd().readFileAlloc(allocator, level_path, 32) catch continue;
-        defer allocator.free(level_text);
-        const type_text = std.fs.cwd().readFileAlloc(allocator, type_path, 64) catch continue;
-        defer allocator.free(type_text);
-        const size_text = std.fs.cwd().readFileAlloc(allocator, size_path, 64) catch continue;
-        defer allocator.free(size_text);
-        const level = std.fmt.parseInt(u8, std.mem.trim(u8, level_text, " \r\n\t"), 10) catch continue;
-        const cache_type = std.mem.trim(u8, type_text, " \r\n\t");
-        const size = parseSize(std.mem.trim(u8, size_text, " \r\n\t")) orelse continue;
-        if (level == 1 and std.mem.eql(u8, cache_type, "Data")) { result.l1_data_bytes = if (seen_l1) @max(result.l1_data_bytes, size) else size; seen_l1 = true; }
-        if (level == 2) { result.l2_bytes = if (seen_l2) @max(result.l2_bytes, size) else size; seen_l2 = true; }
-        if (level == 3) { result.l3_bytes = if (seen_l3) @max(result.l3_bytes, size) else size; seen_l3 = true; }
-        found = true;
-    }
-    if (!found) return null;
-    result.detected = true;
-    return result;
-}
-
-fn tryNext(iterator: *std.fs.Dir.Iterator) ?std.fs.Dir.Entry {
-    return iterator.next() catch null;
+// Keep this function isolated so cache probing can be restored using the
+// std.Io API without making the runtime depend on deprecated std.fs calls.
+fn linuxDetect(_: std.mem.Allocator) ?scheduler.CacheInfo {
+    return null;
 }
 
 const windows = struct {
@@ -88,13 +59,22 @@ fn windowsDetect(allocator: std.mem.Allocator) ?scheduler.CacheInfo {
     var found = false;
     while (offset + record_size <= required) : (offset += record_size) {
         const relationship = readU32(buffer[offset + pointer_bytes ..][0..4]);
-        if (relationship != 2) continue; // RelationCache
+        if (relationship != 2) continue;
         const level = buffer[offset + union_offset];
         const size = readU32(buffer[offset + union_offset + 4 ..][0..4]);
         if (size == 0) continue;
-        if (level == 1) { result.l1_data_bytes = if (seen_l1) @max(result.l1_data_bytes, size) else size; seen_l1 = true; }
-        if (level == 2) { result.l2_bytes = if (seen_l2) @max(result.l2_bytes, size) else size; seen_l2 = true; }
-        if (level == 3) { result.l3_bytes = if (seen_l3) @max(result.l3_bytes, size) else size; seen_l3 = true; }
+        if (level == 1) {
+            result.l1_data_bytes = if (seen_l1) @max(result.l1_data_bytes, size) else size;
+            seen_l1 = true;
+        }
+        if (level == 2) {
+            result.l2_bytes = if (seen_l2) @max(result.l2_bytes, size) else size;
+            seen_l2 = true;
+        }
+        if (level == 3) {
+            result.l3_bytes = if (seen_l3) @max(result.l3_bytes, size) else size;
+            seen_l3 = true;
+        }
         found = true;
     }
     if (!found) return null;
@@ -107,10 +87,10 @@ fn readU32(bytes: []const u8) u32 {
 }
 
 pub fn detect(allocator: std.mem.Allocator) Detection {
-    const arch = @import("builtin").os.tag;
-    if (arch == .linux) {
+    const os = @import("builtin").os.tag;
+    if (os == .linux) {
         if (linuxDetect(allocator)) |info| return .{ .info = info, .source = "Linux sysfs" };
-    } else if (arch == .windows) {
+    } else if (os == .windows) {
         if (windowsDetect(allocator)) |info| return .{ .info = info, .source = "Windows GetLogicalProcessorInformation" };
     }
     var fallback = scheduler.CacheInfo.conservativeFallback();
