@@ -494,14 +494,17 @@ pub fn swigluMlpBackward(
     }
     const grad_swiglu = try allocator.alloc(f32, intermediate_count);
     defer allocator.free(grad_swiglu);
+    @memset(grad_swiglu, 0);
     const grad_gate = try allocator.alloc(f32, intermediate_count);
     defer allocator.free(grad_gate);
     const grad_up = try allocator.alloc(f32, intermediate_count);
     defer allocator.free(grad_up);
     const grad_gate_input = try allocator.alloc(f32, input_count);
     defer allocator.free(grad_gate_input);
+    @memset(grad_gate_input, 0);
     const grad_up_input = try allocator.alloc(f32, input_count);
     defer allocator.free(grad_up_input);
+    @memset(grad_up_input, 0);
 
     try denseBackward(
         swiglu_activation,
