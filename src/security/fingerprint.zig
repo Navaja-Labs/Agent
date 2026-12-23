@@ -3,7 +3,7 @@ const std = @import("std");
 /// Identificador decimal de 50 dígitos derivado de SHA-256(public_key).
 /// IMPORTANTE: es una huella legible, NO sustituye la firma Ed25519.
 pub const Fingerprint = [50]u8;
-const modulus: u256 = 10_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000;
+const modulus: u256 = 100000000000000000000000000000000000000000000000000;
 
 pub fn fromPublicKey(public_key: []const u8) Fingerprint {
     var digest: [32]u8 = undefined;
