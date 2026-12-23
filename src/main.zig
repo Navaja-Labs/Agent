@@ -2,6 +2,12 @@ const std = @import("std");
 const Ed25519 = std.crypto.sign.Ed25519;
 
 extern "c" fn getchar() c_int;
+const CFile = opaque {};
+extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*CFile;
+extern "c" fn fseek(file: *CFile, offset: c_long, origin: c_int) c_int;
+extern "c" fn ftell(file: *CFile) c_long;
+extern "c" fn fread(ptr: [*]u8, size: usize, count: usize, file: *CFile) usize;
+extern "c" fn fclose(file: *CFile) c_int;
 
 const allocator = std.heap.page_allocator;
 const max_manifest_size = 1024 * 1024;
@@ -28,7 +34,23 @@ fn readLineAlloc(a: std.mem.Allocator) ![]u8 {
 }
 
 fn readFile(path: []const u8, limit: usize) ![]u8 {
-    return std.fs.cwd().readFileAlloc(allocator, path, limit);
+    const path_z = try allocator.dupeZ(u8, path);
+    defer allocator.free(path_z);
+    const file = fopen(path_z.ptr, "rb") orelse return error.FileOpenFailed;
+    defer _ = fclose(file);
+
+    if (fseek(file, 0, 2) != 0) return error.FileSeekFailed;
+    const end = ftell(file);
+    if (end < 0) return error.FileSizeFailed;
+    const size: usize = @intCast(end);
+    if (size > limit) return error.FileTooLarge;
+    if (fseek(file, 0, 0) != 0) return error.FileSeekFailed;
+
+    const buffer = try allocator.alloc(u8, size);
+    errdefer allocator.free(buffer);
+    if (size != 0 and fread(buffer.ptr, 1, size, file) != size)
+        return error.FileReadFailed;
+    return buffer;
 }
 
 fn verifyGguf(bytes: []const u8) !void {
@@ -68,7 +90,8 @@ fn parseManifest(bytes: []const u8) !VerifiedManifest {
     if (hash.len != 64 or !isLowerHex(hash)) return error.InvalidManifestHash;
     if (!safeFilename(model_name) or !std.mem.endsWith(u8, model_name, ".gguf"))
         return error.InvalidManifestPath;
-    if ((lines.next() orelse "").len != 0) return error.MultipleManifestEntries;
+    const trailing_line = lines.next() orelse return error.InvalidManifest;
+    if (trailing_line.len != 0 or lines.next() != null) return error.MultipleManifestEntries;
     return .{ .package = package, .version = version, .expected_hash = hash, .model_name = model_name };
 }
 
@@ -173,7 +196,7 @@ pub fn main() void {
 }
 
 test "identifies GGUF magic and supported versions" {
-    var header = ([_]u8{0})[0..24].*;
+    var header: [24]u8 = @splat(0);
     @memcpy(header[0..4], "GGUF");
     std.mem.writeInt(u32, header[4..8], 3, .little);
     try verifyGguf(&header);
