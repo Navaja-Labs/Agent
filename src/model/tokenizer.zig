@@ -74,7 +74,7 @@ pub const Tokenizer = struct {
             tokens[length] = eos_id;
             length += 1;
         }
-        return self.allocator.realloc(tokens, length) catch tokens[0..length];
+        return try self.allocator.realloc(tokens, length);
     }
 
     /// Decodes byte tokens and recursively expands BPE merge tokens.
