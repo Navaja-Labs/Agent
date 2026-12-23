@@ -1,0 +1,281 @@
+//! NVB decoder-only causal Transformer V1.
+//! Weights are initialized locally for tests/prototyping. Production weights
+//! must come from an authenticated NVB package; this module does not train.
+const std = @import("std");
+const tensor = @import("../runtime/tensor.zig");
+const config_mod = @import("config.zig");
+
+const Matrix = tensor.Matrix;
+const ModelConfig = config_mod.ModelConfig;
+
+const Dense = struct {
+    weight: Matrix, // [output_features, input_features]
+
+    fn init(allocator: std.mem.Allocator, output_features: usize, input_features: usize, seed: u64) !Dense {
+        var weight = try Matrix.init(allocator, output_features, input_features);
+        randomize(&weight, seed, @sqrt(2.0 / @as(f32, @floatFromInt(input_features + output_features))));
+        return .{ .weight = weight };
+    }
+
+    fn deinit(self: *Dense) void {
+        self.weight.deinit();
+    }
+
+    fn apply(self: Dense, input: Matrix, tile: usize) !Matrix {
+        return tensor.matmulTransposedRight(input.allocator, input, self.weight, tile);
+    }
+};
+
+const Layer = struct {
+    attention_norm: []f32,
+    ffn_norm: []f32,
+    query: Dense,
+    key: Dense,
+    value: Dense,
+    attention_output: Dense,
+    gate: Dense,
+    up: Dense,
+    down: Dense,
+
+    fn init(allocator: std.mem.Allocator, config: ModelConfig, seed: u64) !Layer {
+        const h: usize = config.hidden_size;
+        const kv_width: usize = @as(usize, config.key_value_heads) * config.headDimension();
+        const attention_norm = try allocator.alloc(f32, h);
+        errdefer allocator.free(attention_norm);
+        const ffn_norm = try allocator.alloc(f32, h);
+        errdefer allocator.free(ffn_norm);
+        @memset(attention_norm, 1);
+        @memset(ffn_norm, 1);
+
+        var query = try Dense.init(allocator, h, h, seed ^ 0x101);
+        errdefer query.deinit();
+        var key = try Dense.init(allocator, kv_width, h, seed ^ 0x202);
+        errdefer key.deinit();
+        var value = try Dense.init(allocator, kv_width, h, seed ^ 0x303);
+        errdefer value.deinit();
+        var attention_output = try Dense.init(allocator, h, h, seed ^ 0x404);
+        errdefer attention_output.deinit();
+        var gate = try Dense.init(allocator, config.intermediate_size, h, seed ^ 0x505);
+        errdefer gate.deinit();
+        var up = try Dense.init(allocator, config.intermediate_size, h, seed ^ 0x606);
+        errdefer up.deinit();
+        var down = try Dense.init(allocator, h, config.intermediate_size, seed ^ 0x707);
+        errdefer down.deinit();
+
+        return .{
+            .attention_norm = attention_norm,
+            .ffn_norm = ffn_norm,
+            .query = query,
+            .key = key,
+            .value = value,
+            .attention_output = attention_output,
+            .gate = gate,
+            .up = up,
+            .down = down,
+        };
+    }
+
+    fn deinit(self: *Layer, allocator: std.mem.Allocator) void {
+        allocator.free(self.attention_norm);
+        allocator.free(self.ffn_norm);
+        self.query.deinit();
+        self.key.deinit();
+        self.value.deinit();
+        self.attention_output.deinit();
+        self.gate.deinit();
+        self.up.deinit();
+        self.down.deinit();
+    }
+};
+
+pub const Model = struct {
+    allocator: std.mem.Allocator,
+    config: ModelConfig,
+    embeddings: Matrix, // tied to the output projection
+    layers: []Layer,
+    initialized_layers: usize = 0,
+    final_norm: []f32,
+    tile: usize,
+
+    /// Allocates all FP32 weights. The full 1B configuration needs several
+    /// GiB and is intentionally not created by the CLI smoke test.
+    pub fn init(allocator: std.mem.Allocator, config: ModelConfig, seed: u64, tile: usize) !Model {
+        try config.validate();
+        var model = Model{
+            .allocator = allocator,
+            .config = config,
+            .embeddings = try Matrix.init(allocator, config.vocab_size, config.hidden_size),
+            .layers = &.{},
+            .final_norm = &.{},
+            .tile = @max(tile, 1),
+        };
+        errdefer model.deinit();
+        randomize(&model.embeddings, seed, 0.02);
+        model.final_norm = try allocator.alloc(f32, config.hidden_size);
+        @memset(model.final_norm, 1);
+        model.layers = try allocator.alloc(Layer, config.layer_count);
+        for (model.layers, 0..) |*layer, index| {
+            layer.* = try Layer.init(allocator, config, seed +% @as(u64, @intCast(index + 1)) *% 0x9e3779b97f4a7c15);
+            model.initialized_layers += 1;
+        }
+        return model;
+    }
+
+    pub fn deinit(self: *Model) void {
+        for (self.layers[0..self.initialized_layers]) |*layer| layer.deinit(self.allocator);
+        if (self.layers.len != 0) self.allocator.free(self.layers);
+        if (self.final_norm.len != 0) self.allocator.free(self.final_norm);
+        if (self.embeddings.data.len != 0) self.embeddings.deinit();
+        self.layers = &.{};
+        self.final_norm = &.{};
+        self.initialized_layers = 0;
+    }
+
+    /// Returns next-token logits for the final input position.
+    /// Causal attention only reads keys/values at positions <= query position.
+    pub fn forward(self: *const Model, token_ids: []const u32) ![]f32 {
+        if (token_ids.len == 0 or token_ids.len > self.config.context_length)
+            return error.InvalidSequenceLength;
+        var hidden = try Matrix.init(self.allocator, token_ids.len, self.config.hidden_size);
+        defer hidden.deinit();
+        for (token_ids, 0..) |id, position| {
+            if (id >= self.config.vocab_size) return error.TokenOutOfRange;
+            const source = self.embeddings.data[@as(usize, id) * self.embeddings.cols ..][0..self.embeddings.cols];
+            @memcpy(hidden.data[position * hidden.cols ..][0..hidden.cols], source);
+        }
+
+        for (self.layers) |layer| {
+            var normalized = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+            defer normalized.deinit();
+            try tensor.rmsNormRows(hidden, layer.attention_norm, self.config.rms_norm_epsilon, &normalized);
+
+            var q = try layer.query.apply(normalized, self.tile);
+            defer q.deinit();
+            var k = try layer.key.apply(normalized, self.tile);
+            defer k.deinit();
+            var v = try layer.value.apply(normalized, self.tile);
+            defer v.deinit();
+
+            try tensor.applyRope(&q, self.config.attention_heads, 0, self.config.rope_theta);
+            try tensor.applyRope(&k, self.config.key_value_heads, 0, self.config.rope_theta);
+            var attended = try causalAttention(self.allocator, q, k, v, self.config.attention_heads, self.config.key_value_heads);
+            defer attended.deinit();
+            var projected = try layer.attention_output.apply(attended, self.tile);
+            defer projected.deinit();
+            try tensor.addInPlace(&hidden, projected);
+
+            var normalized_ffn = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+            defer normalized_ffn.deinit();
+            try tensor.rmsNormRows(hidden, layer.ffn_norm, self.config.rms_norm_epsilon, &normalized_ffn);
+            var gate = try layer.gate.apply(normalized_ffn, self.tile);
+            defer gate.deinit();
+            var up = try layer.up.apply(normalized_ffn, self.tile);
+            defer up.deinit();
+            for (gate.data, up.data) |*g, u| g.* = tensor.silu(g.*) * u;
+            var ffn = try layer.down.apply(gate, self.tile);
+            defer ffn.deinit();
+            try tensor.addInPlace(&hidden, ffn);
+        }
+
+        var final_hidden = try Matrix.init(self.allocator, hidden.rows, hidden.cols);
+        defer final_hidden.deinit();
+        try tensor.rmsNormRows(hidden, self.final_norm, self.config.rms_norm_epsilon, &final_hidden);
+
+        const logits = try self.allocator.alloc(f32, self.config.vocab_size);
+        errdefer self.allocator.free(logits);
+        const last = final_hidden.data[(final_hidden.rows - 1) * final_hidden.cols ..][0..final_hidden.cols];
+        for (0..self.config.vocab_size) |token| {
+            const embedding = self.embeddings.data[token * self.embeddings.cols ..][0..self.embeddings.cols];
+            var sum: f32 = 0;
+            for (last, embedding) |a, b| sum += a * b;
+            logits[token] = sum;
+        }
+        return logits;
+    }
+};
+
+fn randomize(matrix: *Matrix, seed: u64, scale: f32) void {
+    var state = if (seed == 0) @as(u64, 0x4e56424e414e4f31) else seed;
+    for (matrix.data) |*value| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        const unit = @as(f32, @floatFromInt(state >> 40)) / 16_777_215.0;
+        value.* = (unit * 2.0 - 1.0) * scale;
+    }
+}
+
+fn causalAttention(
+    allocator: std.mem.Allocator,
+    q: Matrix,
+    k: Matrix,
+    v: Matrix,
+    query_heads: usize,
+    kv_heads: usize,
+) !Matrix {
+    if (query_heads == 0 or kv_heads == 0 or query_heads % kv_heads != 0)
+        return error.InvalidAttentionHeads;
+    if (q.rows != k.rows or q.rows != v.rows or q.cols % query_heads != 0 or
+        k.cols % kv_heads != 0 or v.cols != k.cols)
+        return error.InvalidAttentionShape;
+    const head_dim = q.cols / query_heads;
+    if (k.cols / kv_heads != head_dim) return error.InvalidAttentionShape;
+
+    var output = try Matrix.init(allocator, q.rows, q.cols);
+    errdefer output.deinit();
+    const scores = try allocator.alloc(f32, q.rows);
+    defer allocator.free(scores);
+    const scale = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
+    const groups = query_heads / kv_heads;
+
+    for (0..q.rows) |position| {
+        for (0..query_heads) |head| {
+            const kv_head = head / groups;
+            const q_offset = position * q.cols + head * head_dim;
+            const kv_offset = kv_head * head_dim;
+            for (0..position + 1) |key_position| {
+                const k_offset = key_position * k.cols + kv_offset;
+                var dot: f32 = 0;
+                for (0..head_dim) |d| dot += q.data[q_offset + d] * k.data[k_offset + d];
+                scores[key_position] = dot * scale;
+            }
+            try tensor.softmax(scores[0 .. position + 1]);
+            const out_offset = position * output.cols + head * head_dim;
+            for (0..position + 1) |key_position| {
+                const probability = scores[key_position];
+                const value_offset = key_position * v.cols + kv_offset;
+                for (0..head_dim) |d| output.data[out_offset + d] += probability * v.data[value_offset + d];
+            }
+        }
+    }
+    return output;
+}
+
+test "tiny causal Transformer produces finite vocabulary logits" {
+    var config = ModelConfig{
+        .vocab_size = 32,
+        .hidden_size = 16,
+        .intermediate_size = 32,
+        .layer_count = 2,
+        .attention_heads = 4,
+        .key_value_heads = 2,
+        .context_length = 16,
+    };
+    try config.validate();
+    var model = try Model.init(std.testing.allocator, config, 1234, 4);
+    defer model.deinit();
+    const logits = try model.forward(&[_]u32{ 1, 2, 3, 4 });
+    defer std.testing.allocator.free(logits);
+    try std.testing.expectEqual(@as(usize, 32), logits.len);
+    for (logits) |value| try std.testing.expect(std.math.isFinite(value));
+}
+
+test "causal attention rejects incompatible head layouts" {
+    var q = try Matrix.init(std.testing.allocator, 2, 8);
+    defer q.deinit();
+    var k = try Matrix.init(std.testing.allocator, 2, 4);
+    defer k.deinit();
+    var v = try Matrix.init(std.testing.allocator, 2, 4);
+    defer v.deinit();
+    try std.testing.expectError(error.InvalidAttentionHeads, causalAttention(std.testing.allocator, q, k, v, 3, 2));
+}
