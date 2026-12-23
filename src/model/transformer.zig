@@ -59,7 +59,7 @@ const Layer = struct {
         errdefer gate.deinit();
         var up = try Dense.init(allocator, @as(usize, config.intermediate_size), h, seed ^ 0x606);
         errdefer up.deinit();
-        var down = try Dense.init(allocator, h, config.intermediate_size, seed ^ 0x707);
+        var down = try Dense.init(allocator, h, @as(usize, config.intermediate_size), seed ^ 0x707);
         errdefer down.deinit();
 
         return .{
@@ -126,8 +126,10 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
-        for (self.layers[0..self.initialized_layers]) |*layer| layer.deinit(self.allocator);
-        if (self.layers_allocated) self.allocator.free(self.layers);
+        if (self.layers_allocated) {
+            for (self.layers[0..self.initialized_layers]) |*layer| layer.deinit(self.allocator);
+            self.allocator.free(self.layers);
+        }
         if (self.final_norm_allocated) self.allocator.free(self.final_norm);
         self.embeddings.deinit();
         self.layers_allocated = false;
@@ -140,7 +142,7 @@ pub const Model = struct {
     pub fn forward(self: *const Model, token_ids: []const u32) ![]f32 {
         if (token_ids.len == 0 or token_ids.len > @as(usize, self.config.context_length))
             return error.InvalidSequenceLength;
-        var hidden = try Matrix.init(self.allocator, token_ids.len, self.config.hidden_size);
+        var hidden = try Matrix.init(self.allocator, token_ids.len, @as(usize, self.config.hidden_size));
         defer hidden.deinit();
         for (token_ids, 0..) |id, position| {
             if (id >= self.config.vocab_size) return error.TokenOutOfRange;
