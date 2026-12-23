@@ -451,3 +451,95 @@ test "row-wise RMSNorm backward accumulates scale across tokens" {
     try std.testing.expect(dscale[0] > 0);
     try std.testing.expect(dscale[1] > 0);
 }
+
+
+/// Backpropagates through the complete SwiGLU MLP branch:
+/// norm_input -> gate/up projections -> SiLU(gate)*up -> down projection.
+/// All gradient destinations are accumulators and must be zeroed by the caller.
+pub fn swigluMlpBackward(
+    allocator: std.mem.Allocator,
+    norm_input: []const f32,
+    gate_pre: []const f32,
+    up_pre: []const f32,
+    down_weights: []const f32,
+    gate_weights: []const f32,
+    up_weights: []const f32,
+    grad_output: []const f32,
+    rows: usize,
+    hidden_size: usize,
+    intermediate_size: usize,
+    grad_norm_input: []f32,
+    grad_gate_weights: []f32,
+    grad_up_weights: []f32,
+    grad_down_weights: []f32,
+) !void {
+    const input_count = try std.math.mul(usize, rows, hidden_size);
+    const intermediate_count = try std.math.mul(usize, rows, intermediate_size);
+    const down_weight_count = try std.math.mul(usize, hidden_size, intermediate_size);
+    const branch_weight_count = try std.math.mul(usize, intermediate_size, hidden_size);
+    if (rows == 0 or hidden_size == 0 or intermediate_size == 0 or
+        norm_input.len != input_count or grad_norm_input.len != input_count or
+        gate_pre.len != intermediate_count or up_pre.len != intermediate_count or
+        grad_output.len != input_count or
+        down_weights.len != down_weight_count or grad_down_weights.len != down_weight_count or
+        gate_weights.len != branch_weight_count or up_weights.len != branch_weight_count or
+        grad_gate_weights.len != branch_weight_count or grad_up_weights.len != branch_weight_count)
+        return error.ShapeMismatch;
+
+    const grad_swiglu = try allocator.alloc(f32, intermediate_count);
+    defer allocator.free(grad_swiglu);
+    const grad_gate = try allocator.alloc(f32, intermediate_count);
+    defer allocator.free(grad_gate);
+    const grad_up = try allocator.alloc(f32, intermediate_count);
+    defer allocator.free(grad_up);
+    const grad_gate_input = try allocator.alloc(f32, input_count);
+    defer allocator.free(grad_gate_input);
+    const grad_up_input = try allocator.alloc(f32, input_count);
+    defer allocator.free(grad_up_input);
+
+    try denseBackward(
+        gate_pre, // replaced below: gate_pre is activation, not projection input
+        down_weights,
+        grad_output,
+        rows,
+        intermediate_size,
+        hidden_size,
+        grad_swiglu,
+        grad_down_weights,
+    );
+    try swigluBackward(gate_pre, up_pre, grad_swiglu, grad_gate, grad_up);
+    try denseBackward(
+        norm_input, gate_weights, grad_gate, rows, hidden_size, intermediate_size,
+        grad_gate_input, grad_gate_weights,
+    );
+    try denseBackward(
+        norm_input, up_weights, grad_up, rows, hidden_size, intermediate_size,
+        grad_up_input, grad_up_weights,
+    );
+    for (grad_norm_input, grad_gate_input, grad_up_input) |*destination, gate_gradient, up_gradient| {
+        destination.* += gate_gradient + up_gradient;
+    }
+}
+
+test "SwiGLU MLP backward propagates through all three projections" {
+    const input = [_]f32{ 1, 2 };
+    const gate_pre = [_]f32{ 0.5, -0.5 };
+    const up_pre = [_]f32{ 2, 3 };
+    const gate_weights = [_]f32{ 0.5, 0, 0, 0.5 };
+    const up_weights = [_]f32{ 1, 0, 0, 1 };
+    const down_weights = [_]f32{ 1, 0, 0, 1 };
+    const dy = [_]f32{ 1, 1 };
+    var dx = [_]f32{ 0, 0 };
+    var dgate = [_]f32{ 0, 0, 0, 0 };
+    var dup = [_]f32{ 0, 0, 0, 0 };
+    var ddown = [_]f32{ 0, 0, 0, 0 };
+    try swigluMlpBackward(
+        std.testing.allocator, &input, &gate_pre, &up_pre,
+        &down_weights, &gate_weights, &up_weights, &dy,
+        1, 2, 2, &dx, &dgate, &dup, &ddown,
+    );
+    for (dx) |value| try std.testing.expect(std.math.isFinite(value));
+    try std.testing.expect(!std.mem.allEqual(f32, &dgate, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dup, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &ddown, 0));
+}
