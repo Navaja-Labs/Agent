@@ -2,18 +2,20 @@
 
 Primer modelo planeado de la familia NVB de Navaja Labs.
 
-Esta rama prepara la base del proyecto en Zig y comienza por la identidad y la confianza del software. El motor de inferencia se desarrollará después.
+Esta rama prepara la base del proyecto en Zig y prioriza la identidad y la autenticidad de los paquetes. El motor de inferencia se desarrollará después.
 
-## Seguridad
+## Seguridad implementada
 
-- Huella de clave pública: exactamente 50 dígitos decimales.
-- Autenticación real prevista: firmas Ed25519 de 64 bytes.
-- Los paquetes deberán incluir un manifiesto firmado y hashes SHA-256.
-- Las claves privadas nunca se almacenan en este repositorio.
+- Huella de clave pública: exactamente 50 dígitos decimales, derivada de SHA-256.
+- Verificación Ed25519: firma de 64 bytes y clave pública de 32 bytes.
+- Rechazo de longitudes incorrectas y mensajes/manifiestos alterados.
+- Pruebas automatizadas de aceptación y rechazo de firmas.
 
-Consulta [SECURITY.md](SECURITY.md) para el diseño y el estado.
+La clave pública confiable tendrá que venir fijada en el Launcher oficial. No se debe confiar en una clave pública que venga únicamente dentro del paquete descargado.
 
-## Compilar
+Consulta [SECURITY.md](SECURITY.md).
+
+## Compilar y probar
 
 Requiere Zig 0.13.0 o posterior:
 
@@ -22,6 +24,10 @@ zig build
 zig build test
 ```
 
-## Estado
+## Pendiente
 
-La huella de 50 dígitos está implementada. La firma y verificación Ed25519, el manifiesto y el motor de inferencia aún están pendientes.
+- Formato canónico del manifiesto y hashes SHA-256 de archivos.
+- Herramienta de publicación para firmar manifiestos fuera del repositorio.
+- Clave raíz oficial fijada en el Launcher.
+- Integración de verificación en el Launcher.
+- Motor de inferencia NVB Nano.

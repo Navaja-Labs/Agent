@@ -1,39 +1,35 @@
-# Navaja Labs — formato de confianza NVB
+# Navaja Labs — confianza NVB
 
-## Identidad decimal de 50 dígitos
+## Huella de identidad
 
-Cada clave pública Ed25519 tendrá una huella decimal fija de **50 dígitos**. La huella se calcula a partir de SHA-256 de la clave pública y sirve para identificarla y compararla visualmente.
+Cada clave pública Ed25519 se identifica con una huella decimal fija de 50 dígitos, derivada de SHA-256. La huella ayuda a reconocer la clave correcta; no es un secreto y no autentica archivos.
 
-La huella NO es una contraseña, NO es una clave privada y NO autentica archivos por sí sola. Un atacante puede copiar una huella pública; la seguridad real depende de verificar la firma criptográfica.
+## Firma Ed25519
 
-## Firma real
+- Clave pública: 32 bytes.
+- Firma: 64 bytes.
+- El verificador compara la firma con el contenido exacto recibido.
+- Cualquier alteración del mensaje invalida la firma.
 
-NVB usará **Ed25519** para firmar manifiestos. Una firma Ed25519 ocupa 64 bytes (128 caracteres hexadecimales). El Launcher debe verificarla con una clave pública de confianza integrada en la distribución oficial.
+El módulo `src/security/ed25519.zig` implementa la verificación y contiene pruebas que firman un mensaje de prueba, verifican el mensaje original y rechazan el mensaje alterado.
 
-Flujo previsto:
-1. El publicador genera una clave Ed25519 fuera del repositorio.
-2. La clave privada permanece fuera del código, Git y los equipos de usuarios.
-3. El publicador firma el manifiesto que contiene hashes SHA-256 de todos los archivos del paquete.
-4. El Launcher verifica la firma Ed25519 y después comprueba los hashes.
-5. Si falta la firma, no coincide o algún hash cambia, el paquete se rechaza.
-6. La huella decimal de 50 dígitos se muestra como identificador de la clave pública.
+## Raíz de confianza
 
-## Reglas obligatorias
+La clave pública oficial debe estar fijada en el Launcher distribuido por Navaja Labs. No debe aceptarse una clave suministrada por el mismo paquete que se está verificando: eso permitiría que un paquete falso trajera su propia clave.
 
-- Nunca subir claves privadas, semillas ni archivos de firma secreta al repositorio.
-- No confiar en una huella de 50 dígitos como prueba de autenticidad.
-- No aceptar manifiestos sin firma válida.
-- No permitir que un manifiesto reemplace la clave pública raíz de confianza.
-- La rotación de claves debe estar firmada por una clave raíz ya confiable.
+## Protección de claves privadas
 
-## Estado de implementación
+- La clave privada/semilla de publicación nunca se sube a GitHub.
+- No se guarda en el binario del Launcher.
+- La firma se realiza en un entorno de publicación controlado.
+- La rotación de claves requiere autorización de una clave raíz ya confiable.
 
-- [x] Formato y validador de huella decimal de 50 dígitos.
-- [x] Derivación determinista desde SHA-256 de la clave pública.
-- [ ] Generación segura de claves Ed25519.
-- [ ] Firma de manifiestos.
-- [ ] Verificación Ed25519 en el Launcher.
-- [ ] Verificación de hashes de paquetes.
-- [ ] Integración con el Launcher universal.
+## Estado
 
-El motor de inferencia NVB Nano se desarrollará después; este commit se concentra únicamente en identidad y seguridad.
+- [x] Huella decimal de 50 dígitos.
+- [x] Verificación Ed25519 de firmas de manifiesto.
+- [x] Pruebas para firma válida, contenido alterado y longitud inválida.
+- [ ] Manifiesto canónico con hashes SHA-256.
+- [ ] Firma de manifiestos desde herramienta de publicación segura.
+- [ ] Clave raíz fijada e integrada en Launcher.
+- [ ] Verificación de paquetes desde Launcher.
