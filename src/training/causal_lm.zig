@@ -323,3 +323,65 @@ test "full causal trainer rejects output-head-only optimizer state" {
         trainSequenceFull(std.testing.allocator, &model, &[_]u32{ 1, 2 }, &optimizer),
     );
 }
+
+
+test "full causal trainer reduces loss on a tiny repeated sequence" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8,
+        .hidden_size = 4,
+        .intermediate_size = 8,
+        .layer_count = 1,
+        .attention_heads = 2,
+        .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 123, 2);
+    defer model.deinit();
+    const parameter_count = try model.trainableParameterCount();
+    var optimizer = try adamw_mod.AdamW.init(std.testing.allocator, parameter_count, .{
+        .learning_rate = 0.003,
+        .weight_decay = 0,
+        .max_gradient_norm = 1,
+    });
+    defer optimizer.deinit();
+
+    const sequence = [_]u32{ 1, 2, 3, 4 };
+    var initial_hidden = try model.forwardHidden(&sequence);
+    var initial_loss: f64 = 0;
+    for (0..sequence.len - 1) |position| {
+        var sample = try objective.compute(
+            std.testing.allocator,
+            model.embeddings.data,
+            config.vocab_size,
+            initial_hidden.data[position * config.hidden_size ..][0..config.hidden_size],
+            sequence[position + 1],
+        );
+        initial_loss += sample.loss;
+        sample.deinit();
+    }
+    initial_hidden.deinit();
+    initial_loss /= @as(f64, @floatFromInt(sequence.len - 1));
+
+    for (0..24) |_| {
+        _ = try trainSequenceFull(std.testing.allocator, &model, &sequence, &optimizer);
+    }
+
+    var final_hidden = try model.forwardHidden(&sequence);
+    var final_loss: f64 = 0;
+    for (0..sequence.len - 1) |position| {
+        var sample = try objective.compute(
+            std.testing.allocator,
+            model.embeddings.data,
+            config.vocab_size,
+            final_hidden.data[position * config.hidden_size ..][0..config.hidden_size],
+            sequence[position + 1],
+        );
+        final_loss += sample.loss;
+        sample.deinit();
+    }
+    final_hidden.deinit();
+    final_loss /= @as(f64, @floatFromInt(sequence.len - 1));
+
+    try std.testing.expect(final_loss < initial_loss);
+    try std.testing.expectEqual(@as(u64, 24), optimizer.step_count);
+}
