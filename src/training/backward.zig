@@ -1207,3 +1207,95 @@ test "finite-difference check validates row-wise RMSNorm input and scale gradien
         try std.testing.expectApproxEqAbs(grad_scale[index], numerical, 0.001);
     }
 }
+
+
+fn causalAttentionLossForTest(
+    q: []const f32,
+    k: []const f32,
+    v: []const f32,
+    upstream: []const f32,
+    sequence: usize,
+    head_dim: usize,
+) f32 {
+    const scale = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
+    var loss: f32 = 0;
+    for (0..sequence) |position| {
+        var scores: [8]f32 = undefined;
+        var maximum: f32 = -std.math.inf(f32);
+        for (0..position + 1) |key_position| {
+            var dot: f32 = 0;
+            for (0..head_dim) |column| {
+                dot += q[position * head_dim + column] *
+                    k[key_position * head_dim + column];
+            }
+            scores[key_position] = dot * scale;
+            maximum = @max(maximum, scores[key_position]);
+        }
+        var denominator: f32 = 0;
+        for (0..position + 1) |key_position| {
+            scores[key_position] = @exp(scores[key_position] - maximum);
+            denominator += scores[key_position];
+        }
+        for (0..position + 1) |key_position| {
+            const probability = scores[key_position] / denominator;
+            for (0..head_dim) |column| {
+                const output = probability * v[key_position * head_dim + column];
+                loss += output * upstream[position * head_dim + column];
+            }
+        }
+    }
+    return loss;
+}
+
+test "finite-difference check validates causal attention Q K and V gradients" {
+    const q = [_]f32{ 0.2, -0.4, 0.7, 0.1 };
+    const k = [_]f32{ -0.3, 0.5, 0.6, -0.2 };
+    const v = [_]f32{ 0.8, -0.1, 0.4, 0.9 };
+    const upstream = [_]f32{ 0.3, -0.7, 0.5, 0.2 };
+    var grad_q = [_]f32{ 0, 0, 0, 0 };
+    var grad_k = [_]f32{ 0, 0, 0, 0 };
+    var grad_v = [_]f32{ 0, 0, 0, 0 };
+    try causalAttentionBackward(
+        std.testing.allocator,
+        &q, &k, &v, 2, 2, &upstream,
+        &grad_q, &grad_k, &grad_v,
+    );
+
+    const step: f32 = 0.001;
+    for (q, 0..) |_, index| {
+        var plus = q;
+        var minus = q;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (causalAttentionLossForTest(
+            &plus, &k, &v, &upstream, 2, 2,
+        ) - causalAttentionLossForTest(
+            &minus, &k, &v, &upstream, 2, 2,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_q[index], numerical, 0.001);
+    }
+    for (k, 0..) |_, index| {
+        var plus = k;
+        var minus = k;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (causalAttentionLossForTest(
+            &q, &plus, &v, &upstream, 2, 2,
+        ) - causalAttentionLossForTest(
+            &q, &minus, &v, &upstream, 2, 2,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_k[index], numerical, 0.001);
+    }
+    for (v, 0..) |_, index| {
+        var plus = v;
+        var minus = v;
+        plus[index] += step;
+        minus[index] -= step;
+        const numerical = (causalAttentionLossForTest(
+            &q, &k, &plus, &upstream, 2, 2,
+        ) - causalAttentionLossForTest(
+            &q, &k, &minus, &upstream, 2, 2,
+        )) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_v[index], numerical, 0.001);
+    }
+}
