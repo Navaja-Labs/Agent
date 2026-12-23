@@ -987,3 +987,79 @@ pub fn decoderLayerBackward(
         gradients.grad_value_weights,
     );
 }
+
+
+test "complete decoder layer backward composes FFN and attention residual branches" {
+    const x = [_]f32{ 1, 2 };
+    const norm = [_]f32{ 0.5, 1 };
+    const scale = [_]f32{ 1, 1 };
+    const q = [_]f32{ 0.1, 0.2 };
+    const k = [_]f32{ 0.2, 0.1 };
+    const v = [_]f32{ 1, 2 };
+    const attended = [_]f32{ 1, 2 };
+    const identity = [_]f32{ 1, 0, 0, 1 };
+    const gate_pre = [_]f32{ 0.5, -0.5 };
+    const up_pre = [_]f32{ 2, 3 };
+    const dy = [_]f32{ 1, 1 };
+
+    var dx = [_]f32{ 0, 0 };
+    var da_norm = [_]f32{ 0, 0 };
+    var da_out = [_]f32{ 0, 0, 0, 0 };
+    var dq_weights = [_]f32{ 0, 0, 0, 0 };
+    var dk_weights = [_]f32{ 0, 0, 0, 0 };
+    var dv_weights = [_]f32{ 0, 0, 0, 0 };
+    var df_norm = [_]f32{ 0, 0 };
+    var dgate = [_]f32{ 0, 0, 0, 0 };
+    var dup = [_]f32{ 0, 0, 0, 0 };
+    var ddown = [_]f32{ 0, 0, 0, 0 };
+
+    try decoderLayerBackward(std.testing.allocator, .{
+        .rows = 1,
+        .hidden_size = 2,
+        .intermediate_size = 2,
+        .query_heads = 1,
+        .kv_heads = 1,
+        .head_dim = 2,
+        .rope_theta = 10_000,
+        .epsilon = 0.00001,
+        .layer_input = &x,
+        .attention_norm_input = &norm,
+        .attention_norm_scale = &scale,
+        .q_rope = &q,
+        .k_rope = &k,
+        .v = &v,
+        .attended = &attended,
+        .attention_output_weights = &identity,
+        .query_weights = &identity,
+        .key_weights = &identity,
+        .value_weights = &identity,
+        .ffn_residual_input = &x,
+        .ffn_norm_input = &norm,
+        .ffn_norm_scale = &scale,
+        .gate_pre = &gate_pre,
+        .up_pre = &up_pre,
+        .down_weights = &identity,
+        .gate_weights = &identity,
+        .up_weights = &identity,
+        .grad_output = &dy,
+    }, .{
+        .grad_input = &dx,
+        .grad_attention_norm_scale = &da_norm,
+        .grad_attention_output_weights = &da_out,
+        .grad_query_weights = &dq_weights,
+        .grad_key_weights = &dk_weights,
+        .grad_value_weights = &dv_weights,
+        .grad_ffn_norm_scale = &df_norm,
+        .grad_gate_weights = &dgate,
+        .grad_up_weights = &dup,
+        .grad_down_weights = &ddown,
+    });
+
+    for (dx) |value| try std.testing.expect(std.math.isFinite(value));
+    try std.testing.expect(dx[0] > 0 and dx[1] > 0);
+    try std.testing.expect(!std.mem.allEqual(f32, &da_norm, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &df_norm, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dgate, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &dup, 0));
+    try std.testing.expect(!std.mem.allEqual(f32, &ddown, 0));
+}
