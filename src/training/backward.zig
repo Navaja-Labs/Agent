@@ -229,7 +229,7 @@ pub fn groupedCausalAttentionBackward(
             var exponential_sum: f64 = 0;
             for (probabilities[0 .. position + 1]) |*score| {
                 score.* = @floatCast(@exp(@as(f64, score.* - maximum)));
-                exponential_sum += score.*;
+                exponential_sum += @as(f64, score.*);
             }
             for (probabilities[0 .. position + 1]) |*probability|
                 probability.* = @floatCast(@as(f64, probability.*) / exponential_sum);
