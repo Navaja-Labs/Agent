@@ -684,9 +684,12 @@ test "integrated GQA attention backward propagates value and output gradients" {
     const dy = [_]f32{ 1, 1, 1, 1 };
     var dx = [_]f32{ 0, 0, 0, 0 };
     var dout = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    var dq_weights = [_]f32{0} ** 16;
-    var dk_weights = [_]f32{0} ** 8;
-    var dv_weights = [_]f32{0} ** 8;
+    var dq_weights = [_]f32{
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    var dk_weights = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var dv_weights = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
 
     try groupedAttentionProjectionBackward(
         std.testing.allocator,
