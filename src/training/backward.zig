@@ -486,6 +486,12 @@ pub fn swigluMlpBackward(
         grad_gate_weights.len != branch_weight_count or grad_up_weights.len != branch_weight_count)
         return error.ShapeMismatch;
 
+    const swiglu_activation = try allocator.alloc(f32, intermediate_count);
+    defer allocator.free(swiglu_activation);
+    for (0..intermediate_count) |index| {
+        const sigmoid = 1.0 / (1.0 + @exp(-gate_pre[index]));
+        swiglu_activation[index] = gate_pre[index] * sigmoid * up_pre[index];
+    }
     const grad_swiglu = try allocator.alloc(f32, intermediate_count);
     defer allocator.free(grad_swiglu);
     const grad_gate = try allocator.alloc(f32, intermediate_count);
@@ -498,7 +504,7 @@ pub fn swigluMlpBackward(
     defer allocator.free(grad_up_input);
 
     try denseBackward(
-        gate_pre, // replaced below: gate_pre is activation, not projection input
+        swiglu_activation,
         down_weights,
         grad_output,
         rows,
