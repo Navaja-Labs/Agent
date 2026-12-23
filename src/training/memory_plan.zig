@@ -64,8 +64,11 @@ pub fn estimate(config: config_mod.ModelConfig, sequence_length: usize, batch_si
 test "full NVB Nano FP32 training exceeds an 8 GiB budget" {
     const plan = try estimate(config_mod.nvb_nano_v1, 128, 1);
     try std.testing.expectEqual(@as(u64, 1_026_897_920), plan.parameter_count);
-    try std.testing.expect(plan.weight_bytes > 4 * 1024 * 1024 * 1024);
-    try std.testing.expect(plan.optimizer_bytes > 8 * 1024 * 1024 * 1024);
+    // These thresholds use decimal GB, not binary GiB. The exact FP32
+    // weight size is 4,107,591,680 bytes (~4.11 GB, ~3.82 GiB).
+    try std.testing.expect(plan.weight_bytes > 4_000_000_000);
+    // Two AdamW moment arrays total ~8.22 GB (~7.65 GiB).
+    try std.testing.expect(plan.optimizer_bytes > 8_000_000_000);
     try std.testing.expect(!plan.fits(8 * 1024 * 1024 * 1024));
 }
 
