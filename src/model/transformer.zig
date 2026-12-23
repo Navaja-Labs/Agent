@@ -461,9 +461,10 @@ test "flat trainable parameter layout covers every model parameter and round-tri
         error.ParameterBufferShapeMismatch,
         model.loadTrainableParameters(original[0 .. original.len - 1]),
     );
+    flat[0] = std.math.nan(f32);
     try std.testing.expectError(
         error.NonFiniteTrainingValue,
-        model.loadTrainableParameters(&[_]f32{std.math.nan(f32)} ** 1),
+        model.loadTrainableParameters(flat),
     );
 }
 test "tiny causal Transformer produces finite vocabulary logits" {
