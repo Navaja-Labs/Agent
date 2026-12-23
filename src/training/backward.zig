@@ -1094,8 +1094,9 @@ pub fn decoderStackBackward(
         var layer_input = inputs[index];
         layer_input.grad_output = current;
         try decoderLayerBackward(allocator, layer_input, gradients[index]);
+        const next = try allocator.dupe(f32, gradients[index].grad_input);
         allocator.free(current);
-        current = try allocator.dupe(f32, gradients[index].grad_input);
+        current = next;
     }
     return current;
 }
