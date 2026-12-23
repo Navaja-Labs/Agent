@@ -92,9 +92,11 @@ pub const Model = struct {
     allocator: std.mem.Allocator,
     config: ModelConfig,
     embeddings: Matrix, // tied to the output projection
-    layers: []Layer,
+    layers: []Layer = undefined,
+    layers_allocated: bool = false,
     initialized_layers: usize = 0,
-    final_norm: []f32,
+    final_norm: []f32 = undefined,
+    final_norm_allocated: bool = false,
     tile: usize,
 
     /// Allocates all FP32 weights. The full 1B configuration needs several
@@ -105,15 +107,17 @@ pub const Model = struct {
             .allocator = allocator,
             .config = config,
             .embeddings = try Matrix.init(allocator, @as(usize, config.vocab_size), @as(usize, config.hidden_size)),
-            .layers = &.{},
-            .final_norm = &.{},
+            .layers = undefined,
+            .final_norm = undefined,
             .tile = @max(tile, 1),
         };
         errdefer model.deinit();
         randomize(&model.embeddings, seed, 0.02);
         model.final_norm = try allocator.alloc(f32, @as(usize, config.hidden_size));
+        model.final_norm_allocated = true;
         @memset(model.final_norm, 1);
         model.layers = try allocator.alloc(Layer, @as(usize, config.layer_count));
+        model.layers_allocated = true;
         for (model.layers, 0..) |*layer, index| {
             layer.* = try Layer.init(allocator, config, seed +% @as(u64, @intCast(index + 1)) *% 0x9e3779b97f4a7c15);
             model.initialized_layers += 1;
@@ -123,18 +127,18 @@ pub const Model = struct {
 
     pub fn deinit(self: *Model) void {
         for (self.layers[0..self.initialized_layers]) |*layer| layer.deinit(self.allocator);
-        if (self.layers.len != 0) self.allocator.free(self.layers);
-        if (self.final_norm.len != 0) self.allocator.free(self.final_norm);
-        if (self.embeddings.data.len != 0) self.embeddings.deinit();
-        self.layers = &.{};
-        self.final_norm = &.{};
+        if (self.layers_allocated) self.allocator.free(self.layers);
+        if (self.final_norm_allocated) self.allocator.free(self.final_norm);
+        self.embeddings.deinit();
+        self.layers_allocated = false;
+        self.final_norm_allocated = false;
         self.initialized_layers = 0;
     }
 
     /// Returns next-token logits for the final input position.
     /// Causal attention only reads keys/values at positions <= query position.
     pub fn forward(self: *const Model, token_ids: []const u32) ![]f32 {
-        if (token_ids.len == 0 or token_ids.len > self.config.context_length)
+        if (token_ids.len == 0 or token_ids.len > @as(usize, self.config.context_length))
             return error.InvalidSequenceLength;
         var hidden = try Matrix.init(self.allocator, token_ids.len, self.config.hidden_size);
         defer hidden.deinit();
@@ -181,10 +185,10 @@ pub const Model = struct {
         defer final_hidden.deinit();
         try tensor.rmsNormRows(hidden, self.final_norm, self.config.rms_norm_epsilon, &final_hidden);
 
-        const logits = try self.allocator.alloc(f32, self.config.vocab_size);
+        const logits = try self.allocator.alloc(f32, @as(usize, self.config.vocab_size));
         errdefer self.allocator.free(logits);
         const last = final_hidden.data[(final_hidden.rows - 1) * final_hidden.cols ..][0..final_hidden.cols];
-        for (0..self.config.vocab_size) |token| {
+        for (0..@as(usize, self.config.vocab_size)) |token| {
             const embedding = self.embeddings.data[token * self.embeddings.cols ..][0..self.embeddings.cols];
             var sum: f32 = 0;
             for (last, embedding) |a, b| sum += a * b;
