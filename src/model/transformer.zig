@@ -2,7 +2,7 @@
 //! Weights are initialized locally for tests/prototyping. Production weights
 //! must come from an authenticated NVB package; this module does not train.
 const std = @import("std");
-const tensor = @import("../runtime/tensor.zig");
+const tensor = @import("tensor");
 const config_mod = @import("config.zig");
 
 const Matrix = tensor.Matrix;
