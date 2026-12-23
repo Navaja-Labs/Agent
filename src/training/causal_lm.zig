@@ -9,7 +9,7 @@ const adamw_mod = @import("adamw");
 pub const StepResult = objective.StepResult;
 
 /// Trains the tied vocabulary matrix against every next-token target in a
-/// sequence. The forward pass is the real model; gradients currently update
+/// sequence. Uses checkpointed forward execution; this stage still updates
 /// only the shared embedding/output matrix, not the Transformer blocks.
 pub fn trainSequenceOutputHead(
     allocator: std.mem.Allocator,
@@ -26,8 +26,9 @@ pub fn trainSequenceOutputHead(
     if (optimizer.first_moment.len != expected_parameters)
         return error.OptimizerParameterCountMismatch;
 
-    var hidden = try model.forwardHidden(token_ids);
-    defer hidden.deinit();
+    var tape = try model.forwardTape(token_ids);
+    defer tape.deinit();
+    const hidden = tape.final_hidden;
 
     const sample_count = token_ids.len - 1;
     const hidden_count = try std.math.mul(usize, sample_count, hidden_size);
