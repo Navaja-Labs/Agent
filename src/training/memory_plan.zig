@@ -45,8 +45,8 @@ pub fn estimate(config: config_mod.ModelConfig, sequence_length: usize, batch_si
     per_layer_values = try std.math.add(u64, per_layer_values, heads_width);
     per_layer_values = try std.math.add(u64, per_layer_values, try std.math.mul(u64, kv_width, 2));
     per_layer_values = try std.math.add(u64, per_layer_values, try std.math.mul(u64, intermediate, 5));
-    const activation_elements = try std.math.mul(tokens, try std.math.mul(layers, per_layer_values));
-    const activation_bytes = try std.math.mul(activation_elements, @sizeOf(f32));
+    const activation_elements = try std.math.mul(u64, tokens, try std.math.mul(layers, per_layer_values));
+    const activation_bytes = try std.math.mul(u64, activation_elements, @sizeOf(f32));
     var total = try std.math.add(u64, weight_bytes, gradient_bytes);
     total = try std.math.add(u64, total, optimizer_bytes);
     total = try std.math.add(u64, total, activation_bytes);
