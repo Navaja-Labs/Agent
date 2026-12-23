@@ -4,7 +4,13 @@
 
 NVB Trainer es el sistema de entrenamiento de Navaja Labs. Su objetivo final es entrenar nuestros propios modelos de lenguaje desde inicialización aleatoria, sin importar pesos de Qwen, Llama u otros modelos.
 
-## Seguridad de entrenamiento\n\nEl Trainer incluye un verificador Ed25519 para manifiestos de autorización NVB. La autorización liga el identificador del modelo, el hash de la arquitectura y el hash del dataset; los hashes locales se comprueban con SHA-256. La clave pública raíz debe estar fijada dentro del programa y será compartida con NVB Launcher. Como la clave oficial de Navaja Labs aún no se ha provisionado, el verificador falla cerrado con `TrustKeyNotConfigured`: no acepta firmas todavía. Consulta [TRAINING-AUTHORIZATION.md](TRAINING-AUTHORIZATION.md).\n\nLa demostración de regresión lineal no carga modelos ni datasets externos; no representa el pipeline real de entrenamiento de IA. El futuro pipeline Transformer deberá exigir esta autorización antes de entrenar o guardar checkpoints.\n\n## Estado actual
+## Seguridad de entrenamiento
+
+El Trainer incluye un verificador Ed25519 para manifiestos de autorización NVB. La autorización liga el identificador del modelo, el hash de la arquitectura y el hash del dataset; los hashes locales se comprueban con SHA-256. La clave pública raíz debe estar fijada dentro del programa y será compartida con NVB Launcher. Como la clave oficial de Navaja Labs aún no se ha provisionado, el verificador falla cerrado con `TrustKeyNotConfigured`: no acepta firmas todavía. Consulta [TRAINING-AUTHORIZATION.md](TRAINING-AUTHORIZATION.md).
+
+La demostración de regresión lineal no carga modelos ni datasets externos; no representa el pipeline real de entrenamiento de IA. El futuro pipeline Transformer deberá exigir esta autorización antes de entrenar o guardar checkpoints.
+
+## Estado actual
 
 La primera base ejecutable incluye:
 
