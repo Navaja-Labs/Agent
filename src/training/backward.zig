@@ -549,3 +549,109 @@ test "SwiGLU MLP backward propagates through all three projections" {
     try std.testing.expect(!std.mem.allEqual(f32, &dup, 0));
     try std.testing.expect(!std.mem.allEqual(f32, &ddown, 0));
 }
+
+
+/// Backpropagates through the attention output projection, GQA, RoPE,
+/// and Q/K/V projections. q_rope and k_rope are the exact post-RoPE
+/// tensors consumed by attention; all gradient buffers are accumulators.
+pub fn groupedAttentionProjectionBackward(
+    allocator: std.mem.Allocator,
+    normalized_input: []const f32,
+    q_rope: []const f32,
+    k_rope: []const f32,
+    v: []const f32,
+    attended: []const f32,
+    attention_output_weights: []const f32,
+    query_weights: []const f32,
+    key_weights: []const f32,
+    value_weights: []const f32,
+    grad_output: []const f32,
+    rows: usize,
+    hidden_size: usize,
+    query_heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    rope_theta: f32,
+    grad_normalized_input: []f32,
+    grad_attention_output_weights: []f32,
+    grad_query_weights: []f32,
+    grad_key_weights: []f32,
+    grad_value_weights: []f32,
+) !void {
+    if (rows == 0 or hidden_size == 0 or query_heads == 0 or kv_heads == 0 or head_dim == 0 or
+        query_heads % kv_heads != 0 or query_heads * head_dim != hidden_size or
+        !(rope_theta > 0) or !std.math.isFinite(rope_theta) or head_dim % 2 != 0)
+        return error.InvalidAttentionShape;
+
+    const input_count = try std.math.mul(usize, rows, hidden_size);
+    const q_count = try std.math.mul(usize, rows, query_heads * head_dim);
+    const kv_count = try std.math.mul(usize, rows, kv_heads * head_dim);
+    const weight_count = try std.math.mul(usize, hidden_size, hidden_size);
+    if (normalized_input.len != input_count or grad_normalized_input.len != input_count or
+        q_rope.len != q_count or grad_output.len != input_count or attended.len != input_count or
+        v.len != kv_count or k_rope.len != kv_count or
+        attention_output_weights.len != weight_count or query_weights.len != weight_count or
+        key_weights.len != kv_heads * head_dim * hidden_size or
+        value_weights.len != kv_heads * head_dim * hidden_size or
+        grad_attention_output_weights.len != weight_count or
+        grad_query_weights.len != weight_count or
+        grad_key_weights.len != key_weights.len or grad_value_weights.len != value_weights.len)
+        return error.ShapeMismatch;
+
+    const grad_attended = try allocator.alloc(f32, input_count);
+    defer allocator.free(grad_attended);
+    const grad_q_rope = try allocator.alloc(f32, q_count);
+    defer allocator.free(grad_q_rope);
+    const grad_k_rope = try allocator.alloc(f32, kv_count);
+    defer allocator.free(grad_k_rope);
+    const grad_v = try allocator.alloc(f32, kv_count);
+    defer allocator.free(grad_v);
+    const grad_q = try allocator.alloc(f32, q_count);
+    defer allocator.free(grad_q);
+    const grad_k = try allocator.alloc(f32, kv_count);
+    defer allocator.free(grad_k);
+    const grad_q_input = try allocator.alloc(f32, input_count);
+    defer allocator.free(grad_q_input);
+    const grad_k_input = try allocator.alloc(f32, input_count);
+    defer allocator.free(grad_k_input);
+    const grad_v_input = try allocator.alloc(f32, input_count);
+    defer allocator.free(grad_v_input);
+
+    try denseBackward(
+        attended, attention_output_weights, grad_output,
+        rows, hidden_size, hidden_size, grad_attended, grad_attention_output_weights,
+    );
+    try groupedCausalAttentionBackward(
+        allocator, q_rope, k_rope, v, rows, query_heads, kv_heads, head_dim,
+        grad_attended, grad_q_rope, grad_k_rope, grad_v,
+    );
+
+    @memcpy(grad_q, grad_q_rope);
+    @memcpy(grad_k_rope, grad_k_rope);
+    for (0..rows) |position| {
+        try ropeBackward(
+            grad_q[position * hidden_size ..][0..hidden_size],
+            query_heads, rope_theta, position,
+        );
+        try ropeBackward(
+            grad_k_rope[position * kv_heads * head_dim ..][0 .. kv_heads * head_dim],
+            kv_heads, rope_theta, position,
+        );
+    }
+    @memcpy(grad_k, grad_k_rope);
+
+    try denseBackward(
+        normalized_input, query_weights, grad_q,
+        rows, hidden_size, hidden_size, grad_q_input, grad_query_weights,
+    );
+    try denseBackward(
+        normalized_input, key_weights, grad_k,
+        rows, hidden_size, kv_heads * head_dim, grad_k_input, grad_key_weights,
+    );
+    try denseBackward(
+        normalized_input, value_weights, grad_v,
+        rows, hidden_size, kv_heads * head_dim, grad_v_input, grad_value_weights,
+    );
+    for (grad_normalized_input, grad_q_input, grad_k_input, grad_v_input) |*dst, qg, kg, vg|
+        dst.* += qg + kg + vg;
+}
