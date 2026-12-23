@@ -403,6 +403,134 @@ fn decoderBlockLossForTest(
     return loss;
 }
 
+/// Checks the input derivative with one residual branch disabled at a time.
+/// This separates attention/GQA/RoPE from the SwiGLU/RMSNorm path.
+fn checkIsolatedDecoderBranchInputGradient(
+    model: *transformer_mod.Model,
+    tokens: []const u32,
+    upstream: []const f32,
+    isolate_attention: bool,
+) !void {
+    if (model.layers.len != 1 or model.config.hidden_size != 4 or tokens.len != 2)
+        return error.InvalidDiagnosticModel;
+
+    const layer = model.layers[0];
+    var saved_attention_output: [16]f32 = undefined;
+    var saved_down: [16]f32 = undefined;
+    @memcpy(&saved_attention_output, layer.attention_output.weight.data);
+    @memcpy(&saved_down, layer.down.weight.data);
+    defer {
+        @memcpy(layer.attention_output.weight.data, &saved_attention_output);
+        @memcpy(layer.down.weight.data, &saved_down);
+    }
+
+    // Attention-only: remove the FFN residual branch.
+    // SwiGLU-only: remove the attention residual branch.
+    if (isolate_attention) {
+        @memset(layer.down.weight.data, 0);
+    } else {
+        @memset(layer.attention_output.weight.data, 0);
+    }
+
+    var tape = try model.forwardTape(tokens);
+    defer tape.deinit();
+    var activations = try model.recomputeLayerActivations(0, tape.layer_inputs[0]);
+    defer activations.deinit();
+
+    var grad_input = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_attention_norm = [_]f32{ 0, 0, 0, 0 };
+    var grad_attention_output = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_query = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_key = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_value = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_ffn_norm = [_]f32{ 0, 0, 0, 0 };
+    var grad_gate = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_up = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_down = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    try backward.decoderLayerBackward(std.testing.allocator, .{
+        .rows = 2,
+        .hidden_size = 4,
+        .intermediate_size = 4,
+        .query_heads = 2,
+        .kv_heads = 1,
+        .head_dim = 2,
+        .rope_theta = model.config.rope_theta,
+        .epsilon = model.config.rms_norm_epsilon,
+        .layer_input = tape.layer_inputs[0].data,
+        .attention_norm_input = activations.attention_norm_input.data,
+        .attention_norm_scale = layer.attention_norm,
+        .q_rope = activations.q_rope.data,
+        .k_rope = activations.k_rope.data,
+        .v = activations.v.data,
+        .attended = activations.attended.data,
+        .attention_output_weights = layer.attention_output.weight.data,
+        .query_weights = layer.query.weight.data,
+        .key_weights = layer.key.weight.data,
+        .value_weights = layer.value.weight.data,
+        .ffn_residual_input = activations.ffn_residual_input.data,
+        .ffn_norm_input = activations.ffn_norm_input.data,
+        .ffn_norm_scale = layer.ffn_norm,
+        .gate_pre = activations.gate_pre.data,
+        .up_pre = activations.up_pre.data,
+        .down_weights = layer.down.weight.data,
+        .gate_weights = layer.gate.weight.data,
+        .up_weights = layer.up.weight.data,
+        .grad_output = upstream,
+    }, .{
+        .grad_input = &grad_input,
+        .grad_attention_norm_scale = &grad_attention_norm,
+        .grad_attention_output_weights = &grad_attention_output,
+        .grad_query_weights = &grad_query,
+        .grad_key_weights = &grad_key,
+        .grad_value_weights = &grad_value,
+        .grad_ffn_norm_scale = &grad_ffn_norm,
+        .grad_gate_weights = &grad_gate,
+        .grad_up_weights = &grad_up,
+        .grad_down_weights = &grad_down,
+    });
+
+    const step: f32 = 0.001;
+    const tolerance: f32 = 0.003;
+    const embedding_row = model.embeddings.data[4..8];
+    for (embedding_row, 0..) |*parameter, column| {
+        const original = parameter.*;
+        parameter.* = original + step;
+        const plus = try decoderBlockLossForTest(model, tokens, upstream);
+        parameter.* = original - step;
+        const minus = try decoderBlockLossForTest(model, tokens, upstream);
+        parameter.* = original;
+        const numerical = (plus - minus) / (2 * step);
+        try std.testing.expectApproxEqAbs(grad_input[column], numerical, tolerance);
+    }
+}
+
+test "finite-difference isolates attention residual branch input gradient" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    try checkIsolatedDecoderBranchInputGradient(&model, &tokens, &upstream, true);
+}
+
+test "finite-difference isolates SwiGLU residual branch input gradient" {
+    const config = transformer_mod.ModelConfig{
+        .vocab_size = 8, .hidden_size = 4, .intermediate_size = 4,
+        .layer_count = 1, .attention_heads = 2, .key_value_heads = 1,
+        .context_length = 4,
+    };
+    var model = try transformer_mod.Model.init(std.testing.allocator, config, 831, 2);
+    defer model.deinit();
+    const tokens = [_]u32{ 1, 2 };
+    const upstream = [_]f32{ 0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.3 };
+    try checkIsolatedDecoderBranchInputGradient(&model, &tokens, &upstream, false);
+}
+
 test "finite-difference check validates full decoder block gradients end to end" {
     const config = transformer_mod.ModelConfig{
         .vocab_size = 8,
