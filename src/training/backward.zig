@@ -1355,9 +1355,9 @@ test "finite-difference check validates GQA shared Q K and V gradients" {
     const k = [_]f32{ -0.3, 0.5, 0.6, -0.2 };
     const v = [_]f32{ 0.8, -0.1, 0.4, 0.9 };
     const upstream = [_]f32{ 0.3, -0.7, 0.2, 0.4, 0.5, 0.2, -0.6, 0.1 };
-    var grad_q = [_]f32{0} ** 8;
-    var grad_k = [_]f32{0} ** 4;
-    var grad_v = [_]f32{0} ** 4;
+    var grad_q = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var grad_k = [_]f32{ 0, 0, 0, 0 };
+    var grad_v = [_]f32{ 0, 0, 0, 0 };
     try groupedCausalAttentionBackward(
         std.testing.allocator, &q, &k, &v, 2, 2, 1, 2,
         &upstream, &grad_q, &grad_k, &grad_v,
